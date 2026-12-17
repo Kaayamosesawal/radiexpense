@@ -1,0 +1,126 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() { return request.auth != null; }
+    function isStaff() { return exists(/databases/$(database)/documents/staffLinks/$(request.auth.uid)); }
+    function link() { return get(/databases/$(database)/documents/staffLinks/$(request.auth.uid)).data; }
+    // Owner uid for the signed-in person: themselves, or the owner they work for.
+    function myBusinessUid() { return isStaff() ? link().ownerUid : request.auth.uid; }
+    function myRole() { return isStaff() ? link().role.lower() : 'owner'; }
+    function hasRole(roles) { return myRole() in roles; }
+    function canSeeFinance() { return hasRole(['owner', 'manager', 'accountant']); }
+
+    function ownerDoc() { return get(/databases/$(database)/documents/users/$(myBusinessUid())).data; }
+    function isPro() {
+      return ownerDoc().get('plan', 'free') == 'pro' && ownerDoc().get('planStatus', '') == 'active'
+        && ownerDoc().planExpiresAt + duration.value(3, 'd') > request.time;   // 3 = GRACE_DAYS
+    }
+    // Every business write needs: not suspended, and (for owners) a verified email.
+    function canWrite() {
+      return isSignedIn() && ownerDoc().get('suspended', false) != true
+        && (isStaff() || request.auth.token.email_verified == true);
+    }
+    function mine() { return isSignedIn() && resource.data.uid == myBusinessUid(); }
+    // A transaction must be able to "get" a document that doesn't exist yet.
+    function mineOrMissing() { return isSignedIn() && (resource == null || resource.data.uid == myBusinessUid()); }
+    function newIsMine() { return canWrite() && request.resource.data.uid == myBusinessUid(); }
+    function staysMine() { return mine() && newIsMine(); }
+    function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
+
+    // ── Profiles & access ──────────────────────────────────────────────────
+    // Plan, tier and expiry are written ONLY by server.js (Admin SDK) after a payment.
+    function billingFields() {
+      return ['plan', 'planStatus', 'tier', 'planExpiresAt', 'billingCycle', 'paidAt', 'downgradedAt',
+              'expiryReminderSentFor', 'suspended', 'isAdmin', 'role', 'ownerUid', 'allowOversell'];
+    }
+    match /users/{userId} {
+      allow read: if isSignedIn() && (request.auth.uid == userId || myBusinessUid() == userId);
+      allow create: if isSignedIn() && request.auth.uid == userId
+        && request.resource.data.plan == 'free' && request.resource.data.planStatus == 'free'
+        && !request.resource.data.keys().hasAny(['tier', 'planExpiresAt', 'billingCycle', 'paidAt', 'suspended', 'isAdmin', 'role', 'ownerUid', 'efris']);
+      allow update: if isSignedIn() && request.auth.uid == userId
+        && !changed().hasAny(billingFields())
+        && (!changed().hasAny(['efris']) || isPro());
+    }
+    match /admins/{uid}     { allow read: if isSignedIn() && request.auth.uid == uid; allow write: if false; }
+    match /staffLinks/{uid} { allow read: if isSignedIn() && request.auth.uid == uid; allow write: if false; }
+
+    // ── Catalogue & stock ──────────────────────────────────────────────────
+    function validProduct() {
+      return request.resource.data.name is string && request.resource.data.name.size() >= 1
+        && request.resource.data.price is number && request.resource.data.price >= 0;
+    }
+    // Free plan: one new item per batch, and the counter must go up by one, to at most 100 (FREE_LIMITS).
+    function withinFreeLimit(id) {
+      let after = getAfter(/databases/$(database)/documents/counters/$(myBusinessUid())).data;
+      return after.lastProductId == id && after.products <= 100;
+    }
+    match /counters/{ownerUid} {
+      allow read: if isSignedIn() && myBusinessUid() == ownerUid;
+      allow create: if canWrite() && myBusinessUid() == ownerUid && hasRole(['owner', 'manager', 'storekeeper']);
+      allow update: if canWrite() && myBusinessUid() == ownerUid && hasRole(['owner', 'manager', 'storekeeper'])
+        && request.resource.data.products == resource.data.products + 1;
+    }
+    match /products/{id} {
+      allow get: if mineOrMissing();
+      allow list: if mine();
+      allow create: if newIsMine() && hasRole(['owner', 'manager', 'storekeeper']) && validProduct()
+        && (isPro() || withinFreeLimit(id));
+      allow update: if staysMine() && hasRole(['owner', 'manager', 'storekeeper']) && validProduct();
+      allow delete: if false;
+    }
+    match /stock/{id} {
+      allow get: if mineOrMissing();
+      allow list: if mine();
+      allow create: if newIsMine() && hasRole(['owner', 'manager', 'storekeeper', 'cashier']);
+      // Cashiers can only take stock down (a sale); they can't add stock or change its cost.
+      allow update: if staysMine() && (hasRole(['owner', 'manager', 'storekeeper'])
+        || (hasRole(['cashier']) && changed().hasOnly(['qty', 'batches', 'updatedAt']) && request.resource.data.qty < resource.data.qty));
+      allow delete: if false;
+    }
+
+    // ── Money records: append-only, never edited or deleted from the app ───
+    match /sales/{id} {
+      allow get: if mineOrMissing();
+      allow list: if mine();
+      allow create: if newIsMine() && hasRole(['owner', 'manager', 'cashier'])
+        && request.resource.data.cashierUid == request.auth.uid && request.resource.data.total >= 0;
+    }
+    match /returns/{id} {
+      allow get: if mineOrMissing() && canSeeFinance();
+      allow list: if mine() && canSeeFinance();
+      allow create: if newIsMine() && hasRole(['owner', 'manager']);
+    }
+    match /journalEntries/{id} {
+      allow get: if mineOrMissing() && canSeeFinance();
+      allow list: if mine() && canSeeFinance();
+      allow create: if newIsMine() && request.resource.data.totalDebit == request.resource.data.totalCredit;
+    }
+    match /stockMovements/{id} {
+      allow get: if mineOrMissing();
+      allow list: if mine();
+      allow create: if newIsMine() && hasRole(['owner', 'manager', 'storekeeper', 'cashier']);
+    }
+    match /auditLogs/{id} {
+      allow read: if mine() && canSeeFinance();
+      allow create: if newIsMine() && request.resource.data.actor == request.auth.uid;
+    }
+    match /efrisQueue/{id} {
+      allow read: if mine() && canSeeFinance();
+      allow create: if newIsMine() && isPro() && request.resource.data.status == 'PENDING';
+      allow update: if staysMine() && canSeeFinance() && isPro() && request.resource.data.status == 'PENDING'
+        && changed().hasOnly(['status', 'attempts', 'nextAttemptAt', 'lastError', 'requeuedAt']);
+    }
+
+    // ── Subscription payments: written by server.js only ───────────────────
+    match /subscriptionPayments/{id} { allow read: if isSignedIn() && resource.data.uid == request.auth.uid; allow write: if false; }
+    match /subscriptionClaims/{id}   { allow read: if isSignedIn() && resource.data.uid == request.auth.uid; allow write: if false; }
+
+    // Legacy expense tracker (unchanged behaviour)
+    match /expenses/{id} {
+      allow read, update, delete: if isSignedIn() && resource.data.uid == request.auth.uid;
+      allow create: if isSignedIn() && request.resource.data.uid == request.auth.uid;
+    }
+  }
+}

@@ -1,0 +1,255 @@
+// Inventory, POS and books: written straight to Firestore. firestore.rules decides who may write what.
+import { collection, doc, getCountFromServer, getDoc, getDocs, query, runTransaction, serverTimestamp, updateDoc, where, writeBatch } from 'firebase/firestore';
+import { db } from '../firebase/config.js';
+import { can, mapHeaders, normaliseTax } from '../../shared/tiers.js';
+import * as L from '../../shared/ledger.js';
+import { efrisJob } from '../../shared/efrisJob.js';
+import { toIsoDate } from './inventoryAnalytics.js';
+
+const err = (status, message) => Object.assign(new Error(message), { status });
+const need = (biz, perm) => { if (!can(biz.role, perm)) throw err(403, `Your role (${biz.role}) cannot ${perm}`); };
+const sid = (b, p) => `${b}_${p}`;
+const ref = (name, id) => (id ? doc(db, name, id) : doc(collection(db, name)));
+const efrisOn = (biz) => biz.isPro && !!biz.owner?.efris?.enabled;
+
+// Quantities can be fractional: trim float drift (1 - 0.9 = 0.09999999999999998).
+const r3 = (n) => Math.round(n * 1000) / 1000;
+
+// FEFO deduction from a stock doc. Returns { cost, next }
+function deduct(stock, qty) {
+  const batches = (stock.batches || []).map((b) => ({ ...b })).sort((a, b) => ((a.expiry || '9999') < (b.expiry || '9999') ? -1 : 1));
+  let left = qty;
+  for (const b of batches) { const t = Math.min(b.qty, left); b.qty = r3(b.qty - t); left = r3(left - t); }
+  return { cost: L.r0(qty * (stock.avgCost || 0)), next: { ...stock, qty: r3(stock.qty - qty), batches: batches.filter((b) => b.qty > 0) } };
+}
+
+/** Add or edit one item. Free plan: the counter doc is what lets the rules enforce the item limit. */
+export async function saveProduct(biz, b) {
+  need(biz, 'manage_inventory');
+  const uid = biz.ownerUid;
+  const name = String(b.name || '').trim(), price = Number(b.price), cost = Number(b.cost || 0), qty = Number(b.openingQty || 0);
+  if (name.length < 2) throw err(400, 'Item name is required');
+  if (!(price >= 0)) throw err(400, 'Enter a valid selling price');
+  if (!(cost >= 0) || !(qty >= 0)) throw err(400, 'Cost and quantity cannot be negative');
+  const taxCategory = ['standard', 'zero', 'exempt'].includes(b.taxCategory) ? b.taxCategory : 'standard';
+  const custom = Object.fromEntries(Object.entries(b.custom || {}).slice(0, 20).map(([k, v]) => [String(k).slice(0, 40), String(v).slice(0, 200)]));
+  const data = { uid, name, sku: String(b.sku || '').trim(), barcode: String(b.barcode || '').trim(), category: String(b.category || '').trim(),
+    unit: String(b.unit || 'pc').trim(), price, cost, taxCategory, reorderLevel: Number(b.reorderLevel || 0), custom, updatedAt: Date.now() };
+
+  if (b.id) { await updateDoc(ref('products', b.id), data); return { id: b.id, created: false }; }
+
+  const product = ref('products'), branchId = b.branchId || 'main';
+  const batch = writeBatch(db);
+  if (!biz.isPro) {
+    const counter = ref('counters', uid), snap = await getDoc(counter);
+    const n = snap.exists() ? snap.data().products
+      : (await getCountFromServer(query(collection(db, 'products'), where('uid', '==', uid)))).data().count;
+    if (n >= biz.limits.products) throw err(402, `Free plan is limited to ${biz.limits.products} items. Upgrade on your Profile page.`);
+    batch.set(counter, { products: n + 1, lastProductId: product.id });
+  }
+  batch.set(product, { ...data, createdAt: Date.now() });
+  if (qty > 0) {
+    const value = L.r0(qty * cost);
+    batch.set(ref('stock', sid(branchId, product.id)), { uid, branchId, productId: product.id, qty, avgCost: cost, batches: b.expiry || b.batch ? [{ batch: String(b.batch || '').trim(), expiry: toIsoDate(b.expiry), qty }] : [], updatedAt: Date.now() });
+    batch.set(ref('stockMovements', `open_${product.id}`), { uid, branchId, productId: product.id, type: 'RECEIPT', qty, value, refId: 'opening', createdAt: Date.now() });
+    if (value > 0) {
+      const je = L.openingBalanceEntry({ uid, branchId, importId: `open_${product.id}`, total: value, actor: { uid: biz.uid } });
+      batch.set(ref('journalEntries', je.id), { ...je, createdAt: Date.now() });
+    }
+  }
+  await batch.commit();
+  return { id: product.id, created: true };
+}
+
+/** Excel import (Pro). Upsert key: SKU → barcode → name. */
+export async function importProducts(biz, { rows, mapping, branchId = 'main', defaultTax = 'standard' }) {
+  need(biz, 'manage_inventory');
+  if (!biz.isPro) throw err(402, 'Excel import is a Pro feature');
+  if (!rows?.length) throw err(400, 'No rows to import');
+  if (rows.length > 5000) throw err(400, 'Import at most 5,000 rows at a time');
+  const uid = biz.ownerUid, map = mapping || mapHeaders(Object.keys(rows[0]));   // `mapping` = the user's own column choices
+  const errors = [], good = [];
+  rows.forEach((raw, i) => {
+    const r = { custom: {} };
+    for (const [h, key] of Object.entries(map)) {
+      const v = raw[h]; if (key === 'ignore' || v === '' || v == null) continue;
+      if (key.startsWith('custom:')) r.custom[key.slice(7)] = v; else r[key] = v;
+    }
+    ['price', 'cost', 'qty', 'reorderLevel'].forEach((k) => { if (r[k] != null) r[k] = Number(String(r[k]).replace(/[, ]/g, '')); });
+    if (!r.name) return errors.push({ row: i + 2, error: 'Missing name' });
+    r.name = String(r.name).trim();
+    if (!(r.price >= 0)) return errors.push({ row: i + 2, error: 'Missing or invalid price' });
+    r.taxCategory = normaliseTax(r.taxCategory, defaultTax);
+    good.push(r);
+  });
+
+  const existing = await getDocs(query(collection(db, 'products'), where('uid', '==', uid)));
+  const idx = new Map();
+  existing.docs.forEach((d) => { const p = d.data(); [p.sku, p.barcode, p.name].filter(Boolean).forEach((k) => idx.set(String(k).toLowerCase(), d.id)); });
+  const known = new Set(existing.docs.map((d) => d.id));
+  let created = 0, updated = 0;
+  for (let i = 0; i < good.length; i += 100) {
+    const batch = writeBatch(db); let openingValue = 0;
+    for (const r of good.slice(i, i + 100)) {
+      const key = String(r.sku || r.barcode || r.name).toLowerCase();
+      const id = idx.get(key) || ref('products').id;
+      idx.set(key, id);
+      const isNew = !known.has(id); known.add(id); isNew ? created++ : updated++;
+      const { qty, batch: bn, expiry, ...prod } = r;
+      batch.set(ref('products', id), { ...prod, uid, updatedAt: Date.now(), ...(isNew && { createdAt: Date.now() }) }, { merge: true });
+      if (qty > 0) {
+        openingValue += L.r0(qty * (r.cost || 0));
+        batch.set(ref('stock', sid(branchId, id)), { uid, branchId, productId: id, qty, avgCost: r.cost || 0, batches: bn || expiry ? [{ batch: bn || '', expiry: toIsoDate(expiry), qty }] : [], updatedAt: Date.now() }, { merge: true });
+        batch.set(ref('stockMovements'), { uid, branchId, productId: id, type: 'RECEIPT', qty, value: L.r0(qty * (r.cost || 0)), refId: 'excel-import', createdAt: Date.now() });
+      }
+    }
+    if (openingValue > 0) {   // journalled in the same batch, so books and stock can't drift apart
+      const je = L.openingBalanceEntry({ uid, branchId, importId: ref('journalEntries').id, total: openingValue, actor: { uid: biz.uid } });
+      batch.set(ref('journalEntries', je.id), { ...je, createdAt: Date.now() });
+    }
+    await batch.commit();
+  }
+  return { created, updated, skipped: errors.length, errors: errors.slice(0, 50) };
+}
+
+/** saleId is the idempotency key, so the offline queue can safely retry. */
+export async function recordSale(biz, { saleId, branchId = 'main', lines, tenders }) {
+  need(biz, 'sell');
+  if (!saleId || !lines?.length || !tenders) throw err(400, 'saleId, lines and tenders are required');
+  const uid = biz.ownerUid;
+  return runTransaction(db, async (tx) => {
+    const saleRef = ref('sales', saleId);
+    if ((await tx.get(saleRef)).exists()) return { duplicate: true };
+    const prodSnaps = await Promise.all(lines.map((l) => tx.get(ref('products', l.productId))));
+    const prods = prodSnaps.map((s) => { if (!s.exists() || s.data().uid !== uid) throw err(404, 'Unknown product'); return { id: s.id, ...s.data() }; });
+
+    const wanted = new Map();   // bundles/recipes explode into component deductions
+    lines.forEach((l, i) => {
+      const comps = prods[i].components?.length ? prods[i].components : [{ productId: prods[i].id, qty: 1 }];
+      comps.forEach((c) => wanted.set(c.productId, (wanted.get(c.productId) || 0) + c.qty * l.qty));
+    });
+    const ids = [...wanted.keys()];
+    const stockSnaps = await Promise.all(ids.map((pid) => tx.get(ref('stock', sid(branchId, pid)))));
+
+    let net = 0, vat = 0, total = 0, cogs = 0;
+    const saleLines = lines.map((l, i) => {
+      if (!(l.qty > 0)) throw err(400, 'Quantity must be positive');
+      const p = prods[i];
+      const overridden = l.unitPrice != null && l.unitPrice !== p.price;
+      if (overridden && !can(biz.role, 'override_price')) throw err(403, 'Price override not allowed for your role');
+      const unit = overridden ? l.unitPrice : p.price;
+      const gross = L.r0(unit * l.qty), s = L.splitVat(gross, p.taxCategory);
+      net += s.net; vat += s.vat; total += gross;
+      return { productId: p.id, name: p.name, qty: l.qty, unitPrice: unit, gross, net: s.net, vat: s.vat, taxCategory: p.taxCategory || 'standard', overridden };
+    });
+
+    const writes = ids.map((pid, i) => {
+      const q = r3(wanted.get(pid)), st = stockSnaps[i].exists() ? stockSnaps[i].data() : null;
+      if (!st || st.qty < q) { if (!biz.owner.allowOversell) throw err(409, `Insufficient stock for ${prods.find((p) => p.id === pid)?.name || pid}`); }
+      const { cost, next } = deduct(st || { qty: 0, avgCost: 0, batches: [] }, q);
+      cogs += cost;
+      return { pid, q, cost, next };
+    });
+    if (L.r0(tenders.reduce((s, t) => s + t.amount, 0)) !== total) throw err(400, `Payments must equal total ${total}`);
+
+    const je = L.saleEntry({ uid, branchId, saleId, tenders, net, vat, cogs, actor: { uid: biz.uid } });
+    const sale = { uid, branchId, cashierUid: biz.uid, lines: saleLines, net, vat, total, cogs, tenders,
+      journalId: je.id, fiscalStatus: efrisOn(biz) ? 'PENDING' : 'NOT_ENABLED', createdAt: Date.now() };
+
+    tx.set(saleRef, sale);
+    tx.set(ref('journalEntries', je.id), { ...je, createdAt: Date.now() });
+    writes.forEach((w, i) => {
+      tx.set(ref('stock', sid(branchId, w.pid)), { ...w.next, uid, branchId, productId: w.pid, updatedAt: Date.now() }, { merge: true });
+      tx.set(ref('stockMovements', `${saleId}_${i}`), { uid, branchId, productId: w.pid, type: 'SALE', qty: -w.q, value: w.cost, refId: saleId, createdAt: Date.now() });
+    });
+    saleLines.filter((l) => l.overridden).forEach((l, i) => tx.set(ref('auditLogs', `${saleId}_ovr${i}`),
+      { uid, actor: biz.uid, action: 'PRICE_OVERRIDE', productId: l.productId, price: l.unitPrice, at: Date.now() }));
+    if (efrisOn(biz)) { const j = efrisJob({ uid, type: 'INVOICE', refId: saleId, payload: { sale } }); tx.set(ref('efrisQueue', j.id), j); }
+    return { duplicate: false, sale: { id: saleId, ...sale } };
+  });
+}
+
+export async function requeueEfris(jobId) {
+  await updateDoc(ref('efrisQueue', jobId), { status: 'PENDING', attempts: 0, nextAttemptAt: Date.now(), lastError: null, requeuedAt: serverTimestamp() });
+}
+
+export async function saveEfrisSettings(biz, { tin, deviceNo, enabled }) {
+  if (biz.role !== 'owner') throw err(403, 'Only the business owner can change EFRIS settings');
+  if (!/^\d{10}$/.test(String(tin || ''))) throw err(400, 'TIN must be 10 digits');
+  if (!deviceNo) throw err(400, 'Device number is required');
+  await updateDoc(ref('users', biz.ownerUid), { efris: { tin: String(tin), deviceNo: String(deviceNo), enabled: !!enabled } });
+}
+
+// ── Goods received, stock adjustments and returns (no screen calls these yet) ──
+export async function receiveGoods(biz, { grnId, branchId = 'main', lines }) {
+  need(biz, 'receive');
+  if (!grnId || !lines?.length) throw err(400, 'grnId and lines are required');
+  const uid = biz.ownerUid, je = ref('journalEntries', `je_RECEIPT_${grnId}`);
+  return runTransaction(db, async (tx) => {
+    // Cashiers/storekeepers can't read journals, so the movement doc is the duplicate guard.
+    if ((await tx.get(ref('stockMovements', `${grnId}_0`))).exists()) return { duplicate: true };
+    const snaps = await Promise.all(lines.map((l) => tx.get(ref('stock', sid(branchId, l.productId)))));
+    let total = 0;
+    lines.forEach((l, i) => {
+      const st = snaps[i].exists() ? snaps[i].data() : { qty: 0, avgCost: 0, batches: [] };
+      const value = L.r0(l.qty * l.unitCost); total += value;
+      const qty = st.qty + l.qty;
+      const avgCost = qty ? (st.qty * st.avgCost + value) / qty : l.unitCost;     // weighted average
+      const batches = l.batch || l.expiry ? [...(st.batches || []), { batch: l.batch || '', expiry: l.expiry || null, qty: l.qty }] : st.batches || [];
+      tx.set(ref('stock', sid(branchId, l.productId)), { uid, branchId, productId: l.productId, qty, avgCost, batches, updatedAt: Date.now() }, { merge: true });
+      tx.set(ref('stockMovements', `${grnId}_${i}`), { uid, branchId, productId: l.productId, type: 'RECEIPT', qty: l.qty, value, refId: grnId, createdAt: Date.now() });
+    });
+    tx.set(je, { ...L.receiptEntry({ uid, branchId, grnId, total, actor: { uid: biz.uid } }), createdAt: Date.now() });
+    if (efrisOn(biz)) { const j = efrisJob({ uid, type: 'STOCK_IN', refId: grnId, payload: { lines, branchId } }); tx.set(ref('efrisQueue', j.id), j); }
+    return { duplicate: false, total };
+  });
+}
+
+export async function adjustStock(biz, { adjId, branchId = 'main', productId, qtyDelta, reason, writeOff }) {
+  need(biz, 'adjust'); if (writeOff) need(biz, 'writeoff');
+  if (!adjId || !productId || !qtyDelta || !reason) throw err(400, 'adjId, productId, qtyDelta and reason are required');
+  const uid = biz.ownerUid, type = writeOff ? 'WRITE_OFF' : 'ADJUSTMENT';
+  return runTransaction(db, async (tx) => {
+    const stockRef = ref('stock', sid(branchId, productId));
+    if ((await tx.get(ref('stockMovements', adjId))).exists()) return { duplicate: true };
+    const s = await tx.get(stockRef);
+    const st = s.exists() ? s.data() : { qty: 0, avgCost: 0, batches: [] };
+    const next = qtyDelta < 0 ? deduct(st, -qtyDelta).next : { ...st, qty: st.qty + qtyDelta };
+    const value = L.r0(qtyDelta * st.avgCost);
+    tx.set(stockRef, { ...next, uid, branchId, productId, updatedAt: Date.now() }, { merge: true });
+    tx.set(ref('stockMovements', adjId), { uid, branchId, productId, type, qty: qtyDelta, value, reason, refId: adjId, createdAt: Date.now() });
+    if (value) tx.set(ref('journalEntries', `je_${type}_${adjId}`), { ...L.adjustmentEntry({ uid, branchId, adjId, value, eventType: type, actor: { uid: biz.uid } }), createdAt: Date.now() });
+    tx.set(ref('auditLogs', adjId), { uid, actor: biz.uid, action: type, productId, qtyDelta, reason, at: Date.now() });
+    return { duplicate: false, value };
+  });
+}
+
+export async function returnSale(biz, { returnId, saleId, lines, restock = true, refundMethod = 'cash' }) {
+  need(biz, 'refund');
+  if (!returnId || !saleId || !lines?.length) throw err(400, 'returnId, saleId and lines are required');
+  const uid = biz.ownerUid;
+  return runTransaction(db, async (tx) => {
+    const retRef = ref('returns', returnId);
+    const [r, sale] = await Promise.all([tx.get(retRef), tx.get(ref('sales', saleId))]);
+    if (r.exists()) return { duplicate: true };
+    if (!sale.exists() || sale.data().uid !== uid) throw err(404, 'Sale not found');
+    const s = sale.data();
+    const snaps = await Promise.all(lines.map((l) => tx.get(ref('stock', sid(s.branchId, l.productId)))));
+    let net = 0, vat = 0, cogs = 0;
+    lines.forEach((l, i) => {
+      const sl = s.lines.find((x) => x.productId === l.productId);
+      if (!sl || l.qty > sl.qty) throw err(400, 'Return exceeds quantity sold');
+      const sp = L.splitVat(L.r0(sl.unitPrice * l.qty), sl.taxCategory);
+      net += sp.net; vat += sp.vat;
+      const st = snaps[i].exists() ? snaps[i].data() : { qty: 0, avgCost: 0 };
+      const cost = L.r0(l.qty * (st.avgCost || 0)); cogs += cost;
+      if (restock) tx.set(ref('stock', sid(s.branchId, l.productId)), { uid, branchId: s.branchId, productId: l.productId, qty: st.qty + l.qty, updatedAt: Date.now() }, { merge: true });
+      tx.set(ref('stockMovements', `${returnId}_${i}`), { uid, branchId: s.branchId, productId: l.productId, type: 'RETURN', qty: restock ? l.qty : 0, value: cost, refId: returnId, quarantined: !restock, createdAt: Date.now() });
+    });
+    const je = L.returnEntry({ uid, branchId: s.branchId, returnId, refundMethod, net, vat, cogs, restock, actor: { uid: biz.uid } });
+    tx.set(retRef, { uid, saleId, lines, restock, refundMethod, net, vat, createdAt: Date.now() });
+    tx.set(ref('journalEntries', je.id), { ...je, createdAt: Date.now() });
+    if (efrisOn(biz) && s.fiscalStatus !== 'NOT_ENABLED') { const j = efrisJob({ uid, type: 'CREDIT_NOTE', refId: returnId, payload: { saleId, lines, net, vat } }); tx.set(ref('efrisQueue', j.id), j); }
+    return { duplicate: false, refund: net + vat };
+  });
+}

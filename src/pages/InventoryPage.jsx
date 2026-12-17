@@ -1,0 +1,134 @@
+import { collection, query, where } from 'firebase/firestore';
+import { useMemo, useState } from 'react';
+import { saveProduct } from '../lib/store.js';
+import { db } from '../firebase/config.js';
+import { useBusiness } from '../lib/business.js';
+import { useLive, ugx } from '../hooks/useLive.js';
+import { BUSINESS_TYPES } from '../../shared/tiers.js';
+import BarcodeLabel from '../features/inventory/BarcodeLabel.jsx';
+import CameraScanner from '../components/CameraScanner.jsx';
+import { newBarcode } from '../lib/barcode.js';
+import ImportInventory from '../features/inventory/ImportInventory.jsx';
+import BestSellers from '../features/inventory/BestSellers.jsx';
+import Lifecycle from '../features/inventory/Lifecycle.jsx';
+import ItemsTable from '../features/inventory/ItemsTable.jsx';
+import ProGate from '../features/inventory/ProGate.jsx';
+import { exportInventory } from '../lib/exportInventory.js';
+import { daysLeft, nextExpiryMap, onHandMap, stockAlerts } from '../lib/inventoryAnalytics.js';
+import { Alert, Field, Modal, btn, inputCls } from '../components/ui.jsx';
+
+const BLANK = { name: '', sku: '', barcode: '', category: '', unit: 'pc', price: '', cost: '', openingQty: '', batch: '', expiry: '', reorderLevel: '', taxCategory: 'standard', custom: {} };
+
+export default function InventoryPage() {
+  const biz = useBusiness(); const o = biz.ownerUid;
+  const products = useLive(() => o && query(collection(db, 'products'), where('uid', '==', o)), [o]);
+  const stock = useLive(() => o && query(collection(db, 'stock'), where('uid', '==', o)), [o]);
+  const [form, setForm] = useState(null); const [q, setQ] = useState(''); const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState({ kind: 'success', text: '' }); const [showImport, setShowImport] = useState(false);
+  const [label, setLabel] = useState(null); const [scanning, setScanning] = useState(false);
+  const [tab, setTab] = useState('items'); const [filter, setFilter] = useState('all');
+  const type = BUSINESS_TYPES[biz.owner?.businessType] || BUSINESS_TYPES.retail;
+
+  const onHand = useMemo(() => onHandMap(stock.items), [stock.items]);
+  const nextExpiry = useMemo(() => nextExpiryMap(stock.items), [stock.items]);
+  // Per-item facts used by the Pro table and filters: on hand, stock value, next expiry.
+  const info = useMemo(() => {
+    const m = new Map(); products.items.forEach((p) => m.set(p.id, { n: 0, value: 0, expiry: nextExpiry.get(p.id) || '' }));
+    stock.items.forEach((s) => { const x = m.get(s.productId); if (x) { x.n += s.qty; x.value += s.qty * (s.avgCost || 0); } });
+    return m;
+  }, [products.items, stock.items, nextExpiry]);
+  const alertIds = useMemo(() => { const m = new Map(); stockAlerts(products.items, onHand).forEach((a) => m.set(a.p.id, a.status)); return m; }, [products.items, onHand]);
+  const customKeys = useMemo(() => [...new Set(products.items.flatMap((p) => Object.keys(p.custom || {})))].sort(), [products.items]);
+  const counts = useMemo(() => ({
+    low: [...alertIds.values()].filter((v) => v === 'low').length, out: [...alertIds.values()].filter((v) => v === 'out').length,
+    soon: [...nextExpiry.values()].filter((d) => daysLeft(d) >= 0 && daysLeft(d) <= 30).length, expired: [...nextExpiry.values()].filter((d) => daysLeft(d) < 0).length,
+  }), [alertIds, nextExpiry]);
+  const passes = (p) => ({ all: true, low: alertIds.get(p.id) === 'low', out: alertIds.get(p.id) === 'out',
+    soon: nextExpiry.has(p.id) && daysLeft(nextExpiry.get(p.id)) >= 0 && daysLeft(nextExpiry.get(p.id)) <= 30, expired: nextExpiry.has(p.id) && daysLeft(nextExpiry.get(p.id)) < 0 })[filter];
+  const rows = products.items.filter((p) => (!biz.isPro || passes(p)) && `${p.name} ${p.sku} ${p.barcode} ${p.category}`.toLowerCase().includes(q.toLowerCase())).sort((a, b) => a.name.localeCompare(b.name));
+  if (biz.loading) return <p className="p-6 text-sm text-gray-500">Loading…</p>;
+
+  const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
+  const save = async (e) => {
+    e.preventDefault(); setBusy(true); setNote({ text: '' });
+    try {
+      // Items without a barcode get one; a manufacturer's barcode is kept.
+      const barcode = String(form.barcode || '').trim() || newBarcode(new Set(products.items.map((p) => p.barcode)));
+      const { created } = await saveProduct(biz, { ...form, barcode });
+      setForm(null); setScanning(false); setNote({ kind: 'success', text: 'Item saved.' });
+      if (created) setLabel({ name: form.name, price: form.price, barcode });
+    }
+    catch (x) { setNote({ kind: 'error', text: x.message }); }
+    setBusy(false);
+  };
+  const edit = (p) => setForm({ ...BLANK, ...p, custom: p.custom || {} });
+  const add = () => setForm({ ...BLANK, taxCategory: type.defaultTax });
+
+  return (
+    <div className="space-y-4 p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h1 className="text-xl font-black">Inventory <span className="text-sm font-normal text-gray-400">{products.items.length}{biz.isPro ? '' : ` / ${biz.limits.products}`} items</span></h1>
+        <div className="flex flex-wrap gap-2">
+          {biz.isPro && <button className={btn.outline} disabled={!products.items.length} onClick={() => exportInventory({ products: products.items, info })}>Export Excel</button>}
+          <button className={btn.outline} onClick={() => setShowImport(!showImport)}>Import Excel{!biz.isPro && ' 🔒'}</button><button className={btn.primary} onClick={add}>+ Add item</button></div>
+      </div>
+      <div className="flex gap-1 rounded-2xl bg-gray-100 p-1 text-sm font-black">
+        {[['items', 'Items'], ['best', `Best sellers${biz.isPro ? '' : ' 🔒'}`], ['life', `Stock life-cycle${biz.isPro ? '' : ' 🔒'}`]].map(([k, l]) => (
+          <button key={k} onClick={() => setTab(k)} className={`flex-1 rounded-xl py-2 ${tab === k ? 'bg-white shadow' : 'text-gray-500'}`}>{l}
+            {k === 'life' && biz.isPro && counts.out + counts.low + counts.expired + counts.soon > 0 && <span className="ml-1 rounded-full bg-radi-orange px-1.5 text-xs text-white">{counts.out + counts.low + counts.expired + counts.soon}</span>}</button>))}
+      </div>
+      <Alert kind={note.kind}>{note.text}</Alert><Alert>{biz.error || products.error}</Alert>
+      {showImport && <ImportInventory biz={biz} businessType={biz.owner?.businessType || 'retail'} onDone={() => setShowImport(false)} />}
+      {tab === 'best' && (biz.isPro ? <BestSellers biz={biz} products={products.items} stock={stock.items} />
+        : <ProGate title="Best-selling items" points={['Rank every item by revenue or units, with its % share of sales', 'A / B / C class so you know which items must never run out', 'Spot dead stock: items in stock that aren’t selling']} />)}
+      {tab === 'life' && (biz.isPro ? <Lifecycle biz={biz} products={products.items} stock={stock.items} />
+        : <ProGate title="Stock life-cycle tracking" points={['Expiry dates by batch: expired, ≤ 7, ≤ 30, ≤ 90 days', 'Low and out-of-stock alerts with suggested order quantities', 'Filter incoming and outgoing stock by date and type', 'One-tap write-off of expired stock']} />)}
+
+      {tab === 'items' && (<>
+        <input className={inputCls} type="search" placeholder="Search name, SKU, barcode or category" value={q} onChange={(e) => setQ(e.target.value)} />
+        {biz.isPro ? (<>
+          <div className="flex flex-wrap gap-2">
+            {[['all', 'All', products.items.length], ['low', 'Low stock', counts.low], ['out', 'Out of stock', counts.out], ['soon', 'Expiring ≤30d', counts.soon], ['expired', 'Expired', counts.expired]].map(([k, l, n]) => (
+              <button key={k} onClick={() => setFilter(k)} className={`rounded-full px-3 py-1.5 text-xs font-black ${filter === k ? 'bg-radi-orange text-white' : 'bg-white text-gray-600 shadow-premium'}`}>{l} ({n})</button>))}
+          </div>
+          <ItemsTable rows={rows} info={info} customKeys={customKeys} ownerUid={biz.ownerUid} onOpen={edit} />
+        </>) : (<>
+          <div className="overflow-hidden rounded-3xl bg-white shadow-premium">
+            {!rows.length && <p className="p-6 text-center text-sm text-gray-500">{products.loading ? 'Loading…' : 'No items yet. Add one, or import an Excel sheet.'}</p>}
+            {rows.map((p) => { const n = onHand.get(p.id) || 0; const low = p.reorderLevel > 0 && n <= p.reorderLevel; return (
+              <button key={p.id} onClick={() => edit(p)} className="flex w-full items-center justify-between gap-3 border-b p-3 text-left last:border-0 hover:bg-orange-50">
+                <span className="min-w-0"><span className="block truncate font-bold">{p.name}</span><span className="text-xs text-gray-500">{[p.category, p.sku || p.barcode].filter(Boolean).join(' · ')}</span></span>
+                <span className="shrink-0 text-right"><b className="block text-sm">{ugx(p.price)}</b><span className={`text-xs font-bold ${low ? 'text-red-600' : 'text-gray-500'}`}>{n} {p.unit}{low && ' · low'}</span></span>
+              </button>); })}
+          </div>
+          <p className="text-center text-xs text-gray-500">Free plan: up to {biz.limits.products} items. <b>Pro</b> adds unlimited items, custom tables, best sellers and expiry tracking (see the tabs above).</p>
+        </>)}
+      </>)}
+
+      {form && (
+        <Modal title={form.id ? 'Edit item' : 'New item'} onClose={() => { setForm(null); setScanning(false); }}>
+          <form onSubmit={save} className="grid gap-3 sm:grid-cols-2">
+            <Field label="Name" required className="sm:col-span-2"><input className={inputCls} required value={form.name} onChange={set('name')} /></Field>
+            <Field label="Selling price (UGX, VAT-inclusive)" required><input className={inputCls} type="number" min="0" required value={form.price} onChange={set('price')} /></Field>
+            <Field label="Cost price (UGX)"><input className={inputCls} type="number" min="0" value={form.cost} onChange={set('cost')} /></Field>
+            {!form.id && <Field label="Opening quantity"><input className={inputCls} type="number" min="0" value={form.openingQty} onChange={set('openingQty')} /></Field>}
+            {!form.id && biz.isPro && <Field label="Batch no. (optional)"><input className={inputCls} value={form.batch} onChange={set('batch')} /></Field>}
+            {!form.id && biz.isPro && <Field label="Expiry date (optional)"><input className={inputCls} type="date" value={form.expiry} onChange={set('expiry')} /></Field>}
+            <Field label="Reorder level"><input className={inputCls} type="number" min="0" value={form.reorderLevel} onChange={set('reorderLevel')} /></Field>
+            <Field label="SKU"><input className={inputCls} value={form.sku} onChange={set('sku')} /></Field>
+            <div>
+              <Field label="Barcode"><input className={inputCls} placeholder="Leave blank to create one" value={form.barcode} onChange={set('barcode')} onKeyDown={(e) => e.key === 'Enter' && e.preventDefault()} /></Field>
+              <button type="button" className="text-sm font-bold underline" onClick={() => setScanning(!scanning)}>{scanning ? 'Close camera' : 'Scan with camera'}</button>
+              {scanning && <CameraScanner onScan={(code) => { setForm((f) => f && { ...f, barcode: code }); setScanning(false); }} />}
+            </div>
+            <Field label="Category"><input className={inputCls} value={form.category} onChange={set('category')} /></Field>
+            <Field label="Unit"><input className={inputCls} placeholder="pc, kg, box…" value={form.unit} onChange={set('unit')} /></Field>
+            <Field label="Tax"><select className={inputCls} value={form.taxCategory} onChange={set('taxCategory')}><option value="standard">Standard 18% VAT</option><option value="zero">Zero-rated</option><option value="exempt">Exempt</option></select></Field>
+            {type.fields.map((f) => <Field key={f} label={f.replace(/([A-Z])/g, ' $1').replace(/^./, (c) => c.toUpperCase())}>
+              <input className={inputCls} value={form.custom[f] || ''} onChange={(e) => setForm({ ...form, custom: { ...form.custom, [f]: e.target.value } })} /></Field>)}
+            <div className="flex gap-2 sm:col-span-2"><button type="button" className={btn.outline} onClick={() => { setForm(null); setScanning(false); }}>Cancel</button>{form.id && form.barcode && <button type="button" className={btn.outline} onClick={() => { setLabel(form); setForm(null); setScanning(false); }}>Barcode label</button>}<button className={btn.primary} disabled={busy}>{busy ? 'Saving…' : 'Save item'}</button></div>
+          </form>
+        </Modal>)}
+      {label && <Modal title="Barcode label" onClose={() => setLabel(null)}><BarcodeLabel {...label} /></Modal>}
+    </div>);
+}
