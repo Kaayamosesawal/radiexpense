@@ -180,10 +180,30 @@ export async function saveEfrisSettings(biz, { tin, deviceNo, enabled }) {
   await updateDoc(ref('users', biz.ownerUid), { efris: { tin: String(tin), deviceNo: String(deviceNo), enabled: !!enabled } });
 }
 
-// ── Goods received, stock adjustments and returns (no screen calls these yet) ──
-export async function receiveGoods(biz, { grnId, branchId = 'main', lines }) {
+// ── Goods received (used by the Restock button), stock adjustments and returns ──
+// Accounts payable. receiptEntry (shared/ledger.js) supplies the inventory and cash accounts; only the payable account is named here.
+// If your chart of accounts uses another code for "Accounts payable", change it in this one place.
+const ACCT_PAYABLE = { account: '2100', accountName: 'Accounts payable' };
+const PAYER_ROLES = ['owner', 'manager', 'accountant'];
+
+/** The ledger's own receipt entry is Dr inventory / Cr cash. Part-paid or unpaid goods split the credit: cash for what was paid, payable for the rest. */
+function purchaseEntry(base, total, paid) {
+  const inv = base.lines.find((l) => l.debit > 0), cash = base.lines.find((l) => l.credit > 0);
+  if (!inv || !cash) throw err(500, 'Cannot build the purchase journal entry from the ledger receipt entry');
+  const lines = [{ ...inv, debit: total, credit: 0 },
+    ...(paid > 0 ? [{ ...cash, debit: 0, credit: paid }] : []),
+    { ...ACCT_PAYABLE, debit: 0, credit: L.r0(total - paid) }];
+  return { ...base, lines, totalDebit: total, totalCredit: total, description: `${base.description || 'Goods received'} (on credit)` };
+}
+
+/**
+ * Goods received. `paid` = amount paid now (default: all of it). Anything unpaid is booked as money owed to `supplier`
+ * and tracked in `purchases` until settled with payPurchase().
+ */
+export async function receiveGoods(biz, { grnId, branchId = 'main', lines, supplier = '', paid, method = 'cash', dueDate = null }) {
   need(biz, 'receive');
   if (!grnId || !lines?.length) throw err(400, 'grnId and lines are required');
+  if (lines.some((l) => !l.productId || !(Number(l.qty) > 0) || !(Number(l.unitCost) >= 0))) throw err(400, 'Each line needs a product, a quantity above zero and a cost of zero or more');
   const uid = biz.ownerUid, je = ref('journalEntries', `je_RECEIPT_${grnId}`);
   return runTransaction(db, async (tx) => {
     // Cashiers/storekeepers can't read journals, so the movement doc is the duplicate guard.
@@ -199,9 +219,46 @@ export async function receiveGoods(biz, { grnId, branchId = 'main', lines }) {
       tx.set(ref('stock', sid(branchId, l.productId)), { uid, branchId, productId: l.productId, qty, avgCost, batches, updatedAt: Date.now() }, { merge: true });
       tx.set(ref('stockMovements', `${grnId}_${i}`), { uid, branchId, productId: l.productId, type: 'RECEIPT', qty: l.qty, value, refId: grnId, createdAt: Date.now() });
     });
-    tx.set(je, { ...L.receiptEntry({ uid, branchId, grnId, total, actor: { uid: biz.uid } }), createdAt: Date.now() });
+    const paidNow = paid == null ? total : L.r0(Number(paid));
+    if (!(paidNow >= 0) || paidNow > total) throw err(400, 'Amount paid must be between 0 and the total cost');
+    const owed = L.r0(total - paidNow), who = String(supplier || '').trim().slice(0, 80);
+    if (owed > 0 && !who) throw err(400, 'Enter the supplier you owe');
+    if (total > 0) {   // nothing to journal for free stock (same as the opening-stock path)
+      const base = L.receiptEntry({ uid, branchId, grnId, total, actor: { uid: biz.uid } });
+      tx.set(je, { ...(owed > 0 ? purchaseEntry(base, total, paidNow) : base), createdAt: Date.now() });
+      tx.set(ref('purchases', grnId), { uid, branchId, supplier: who, method, dueDate: dueDate || null, total, paid: paidNow, balance: owed,
+        status: owed === 0 ? 'PAID' : paidNow > 0 ? 'PARTIAL' : 'UNPAID',
+        lines: lines.map((l) => ({ productId: l.productId, name: String(l.name || '').slice(0, 120), qty: l.qty, unitCost: l.unitCost })), createdAt: Date.now() });
+    }
     if (efrisOn(biz)) { const j = efrisJob({ uid, type: 'STOCK_IN', refId: grnId, payload: { lines, branchId } }); tx.set(ref('efrisQueue', j.id), j); }
-    return { duplicate: false, total };
+    return { duplicate: false, total, paid: paidNow, owed };
+  });
+}
+
+/** Pay a supplier (all or part of a balance). payId is the idempotency key. Dr accounts payable, Cr cash. */
+export async function payPurchase(biz, { payId, purchaseId, amount, method = 'cash' }) {
+  if (!PAYER_ROLES.includes(biz.role)) throw err(403, `Your role (${biz.role}) cannot pay suppliers`);
+  amount = L.r0(Number(amount));
+  if (!payId || !purchaseId) throw err(400, 'payId and purchaseId are required');
+  if (!(amount > 0)) throw err(400, 'Enter an amount greater than zero');
+  const uid = biz.ownerUid;
+  return runTransaction(db, async (tx) => {
+    const payRef = ref('supplierPayments', payId), purRef = ref('purchases', purchaseId);
+    const [pay, snap] = await Promise.all([tx.get(payRef), tx.get(purRef)]);
+    if (pay.exists()) return { duplicate: true };
+    if (!snap.exists() || snap.data().uid !== uid) throw err(404, 'Purchase not found');
+    const p = snap.data();
+    if (amount > p.balance) throw err(400, `Only ${p.balance.toLocaleString()} is still owed on this purchase`);
+    const paid = L.r0(p.paid + amount), balance = L.r0(p.total - paid);
+    const base = L.receiptEntry({ uid, branchId: p.branchId, grnId: payId, total: amount, actor: { uid: biz.uid } });
+    const cash = base.lines.find((l) => l.credit > 0);
+    if (!cash) throw err(500, 'Cannot build the payment journal entry');
+    const jid = `je_SUPPAY_${payId}`;
+    tx.update(purRef, { paid, balance, status: balance === 0 ? 'PAID' : 'PARTIAL', updatedAt: Date.now() });
+    tx.set(payRef, { uid, branchId: p.branchId, purchaseId, supplier: p.supplier, amount, method, createdAt: Date.now() });
+    tx.set(ref('journalEntries', jid), { ...base, id: jid, eventType: 'SUPPLIER_PAYMENT', description: `Paid supplier ${p.supplier || ''}`.trim(),
+      lines: [{ ...ACCT_PAYABLE, debit: amount, credit: 0 }, { ...cash, debit: 0, credit: amount }], totalDebit: amount, totalCredit: amount, createdAt: Date.now() });
+    return { duplicate: false, balance };
   });
 }
 

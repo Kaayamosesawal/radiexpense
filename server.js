@@ -11,7 +11,8 @@ import { registerSubscriptionWebhook, registerClaimRoutes } from './server/subsc
 import { startEfrisWorker } from './server/efris.js';
 import { registerAdminRoutes } from './server/admin.js';
 import { securityHeaders, rateLimit } from './server/security.js';
-import { TIERS, limitsFor } from './shared/tiers.js';
+import { TIERS, limitsFor, isProActive } from './shared/tiers.js';
+import { MAX_TEAM, MODULES, validRoles } from './shared/team.js';
 
 // ─── Validate required environment variables on startup ───────────────────
 // FIREBASE_PROJECT_ID / FIREBASE_CLIENT_EMAIL / FIREBASE_PRIVATE_KEY come from
@@ -399,13 +400,14 @@ app.post('/api/send-verification-email', requireUser, async (req, res) => {
 // ─── Shared small helpers ───────────────────────────────────────────────────
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-/** Auto-generates a readable-but-strong one-time password for new staff logins. */
+/** Auto-generates a strong one-time password (14 chars: upper, lower, number, symbol) for new team logins. */
 function generatePassword() {
-  const words = ['Radi', 'Lira', 'Kampala', 'Slirus', 'Nile', 'Pearl', 'Savanna', 'Orbit'];
-  const word = words[crypto.randomInt(0, words.length)];
-  const digits = crypto.randomInt(1000, 9999);
-  const symbol = ['!', '#', '$', '%', '@'][crypto.randomInt(0, 5)];
-  return `${word}${digits}${symbol}`;
+  const sets = ['ABCDEFGHJKLMNPQRSTUVWXYZ', 'abcdefghijkmnopqrstuvwxyz', '23456789', '!#$%@*?'];
+  const all = sets.join('');
+  const pick = (s) => s[crypto.randomInt(0, s.length)];
+  const chars = [...sets.map(pick), ...Array.from({ length: 10 }, () => pick(all))];
+  for (let k = chars.length - 1; k > 0; k--) { const m = crypto.randomInt(0, k + 1); [chars[k], chars[m]] = [chars[m], chars[k]]; }
+  return chars.join('');
 }
 
 const CYCLE = { monthly: 'Monthly', quarterly: 'Quarterly', yearly: 'Yearly' };
@@ -711,76 +713,72 @@ function notifyClaim({ businessName, email, tier, reference }) {
     + '<p>Check that the money arrived, then approve it in the <a href="https://radiexpense.slirus.com/admin">Admin portal</a>.</p>').catch(logMail);
 }
 
+// ─── Team accounts (Pro): POS / Inventory / Books access, up to MAX_TEAM people ─────
+// A person holds one or more of 'pos', 'inventory', 'books' in staffLinks/{uid}.roles (read by firestore.rules).
+// staffLinks.role keeps an old-style single role string so screens that still read `role` keep working.
+const LEGACY_ROLES = { manager: ['pos', 'inventory', 'books'], accountant: ['books'], storekeeper: ['inventory'], cashier: ['pos'] };
+const legacyRole = (roles) => (roles.length > 1 ? 'manager' : { pos: 'cashier', inventory: 'storekeeper', books: 'accountant' }[roles[0]]);
+const roleLabel = (roles) => roles.map((r) => MODULES[r].label).join(' + ');
+const rolesFromBody = (b) => (Array.isArray(b?.roles) ? b.roles : LEGACY_ROLES[String(b?.role || '').toLowerCase()] || null);
+
+/** Owner-visible audit trail entry for team changes. Never blocks the action. */
+const auditTeam = (ownerUid, owner, action, details) => db.collection('auditLogs').add({
+  uid: ownerUid, actor: ownerUid, actorName: owner?.fullName || 'Owner', action, details, createdAt: FieldValue.serverTimestamp(),
+}).catch((e) => console.error('[Audit] ❌', e.message));
+
 // ─── POST /api/create-staff-account ────────────────────────────────────────
-// Body: { ownerUid, ownerBusinessName, name, role, email, phone, startDate, loginUrl }
-// Creates a real Firebase Auth login for a new team member (auto-generated
-// password), writes their roster doc to Firestore `staff` (scoped to
-// ownerUid — the business owner keeps admin rights over this record: they
-// can edit/delete it, the team member cannot), and emails the credentials.
+// Body: { name, email, roles: ['pos'|'inventory'|'books', ...], phone?, startDate? }   (old { role } still accepted)
+// Creates a real Firebase Auth login with an auto-generated password, writes the roster doc (`staff`) and the
+// lookup doc (`staffLinks/{authUid}`) that firestore.rules read, and emails the credentials. If the email cannot
+// be sent, everything is rolled back so no one is left with a login nobody received.
 app.post('/api/create-staff-account', requireUser, async (req, res) => {
-  const { name, role, email, phone, startDate } = req.body || {};
+  const { name, email, phone, startDate } = req.body || {};
   const ownerUid = req.user.uid;
   const owner = (await db.collection('users').doc(ownerUid).get().catch(() => null))?.data();
   if (!owner) return res.status(403).json({ error: 'Only the business owner can manage staff.' });
+  if (!isProActive(owner)) return res.status(402).json({ error: 'Team accounts are a Pro feature. Upgrade to add people.' });
+  const roles = rolesFromBody(req.body);
+  if (!validRoles(roles)) return res.status(400).json({ error: 'Choose at least one access: POS, Inventory or Books.' });
+  if (String(name || '').trim().length < 3) return res.status(400).json({ error: 'Enter the person’s full name.' });
+  if (!email || !emailPattern.test(email)) return res.status(400).json({ error: 'A valid email address is required.' });
+  const used = (await db.collection('staffLinks').where('ownerUid', '==', ownerUid).get()).size;
+  if (used >= MAX_TEAM) return res.status(409).json({ error: `You can have at most ${MAX_TEAM} team accounts.` });
+
+  const cleanName = String(name).trim(); const cleanEmail = String(email).trim().toLowerCase();
   const ownerBusinessName = owner.businessName;
   const loginUrl = 'https://radiexpense.slirus.com/login';
-  if (!['manager', 'accountant', 'storekeeper', 'cashier'].includes(String(role).toLowerCase())) {
-    return res.status(400).json({ error: 'Role must be manager, accountant, storekeeper or cashier.' });
-  }
-  const limit = limitsFor(owner).staff;
-  if (limit !== Infinity && (await db.collection('staffLinks').where('ownerUid', '==', ownerUid).get()).size >= limit) {
-    return res.status(402).json({ error: `The Free plan allows ${limit} staff logins.` });
-  }
-  const missingFields = ['name', 'role', 'email'].filter(k => !req.body?.[k]);
-  if (missingFields.length) {
-    return res.status(400).json({ error: `Missing fields: ${missingFields.join(', ')}` });
-  }
-  if (!emailPattern.test(email)) {
-    return res.status(400).json({ error: 'A valid email address is required.' });
-  }
-
   const password = generatePassword();
+  let userRecord; const staffRef = db.collection('staff').doc();
 
   try {
-    const userRecord = await authAdmin.createUser({
-      email, password, displayName: name, emailVerified: false,
-    });
-
+    userRecord = await authAdmin.createUser({ email: cleanEmail, password, displayName: cleanName, emailVerified: false });
     const batch = db.batch();
-    const staffRef = db.collection('staff').doc();
     batch.set(staffRef, {
       uid: ownerUid,            // owner scope — used by the `where('uid', '==', ...)` query
       createdBy: ownerUid,      // creator keeps admin rights over this record
       authUid: userRecord.uid,
-      name, role, email, phone: phone || '', startDate: startDate || '',
+      name: cleanName, role: roleLabel(roles), roles, email: cleanEmail, phone: phone || '', startDate: startDate || '',
       createdAt: Date.now(),
       attendance: [],
     });
-    // Lookup doc firestore.rules reads via get() to resolve "which business
-    // does this signed-in uid belong to" — see myBusinessUid() there. Doc ID
-    // IS the team member's own Auth uid so rules can fetch it directly
-    // without needing a where() query (which rules can't run).
+    // Lookup doc firestore.rules read via get() to resolve "which business does this signed-in uid belong to"
+    // and "what may they do" — see myBusinessUid() / hasMod() there. Doc ID IS the team member's own Auth uid.
     batch.set(db.collection('staffLinks').doc(userRecord.uid), {
-      ownerUid, staffId: staffRef.id, role, name, createdAt: Date.now(),
+      ownerUid, staffId: staffRef.id, name: cleanName, email: cleanEmail, roles, role: legacyRole(roles), createdAt: Date.now(),
     });
     await batch.commit();
 
-    const html = buildStaffWelcomeEmailHtml({ name: esc(name), email: esc(email), password, role: esc(role), businessName: esc(ownerBusinessName || 'your team'), loginUrl });
-    const { error } = await resend.emails.send({
-      from: FROM_EMAIL, to: [email], reply_to: 'radiexpense@slirus.com',
-      subject: `Your RadiExpense login — ${ownerBusinessName || 'Team invite'}`,
-      html,
-    });
-    if (error) console.error('[Staff] ⚠️ account created but email failed:', error.message);
+    await sendMail(cleanEmail, `Your RadiExpense login — ${ownerBusinessName || 'Team invite'}`,
+      buildStaffWelcomeEmailHtml({ name: esc(cleanName), email: esc(cleanEmail), password, role: esc(roleLabel(roles)), businessName: esc(ownerBusinessName || 'your team'), loginUrl }));
 
-    console.log(`[Staff] ✅ created ${email} (${role}) under owner ${ownerUid}`);
+    await auditTeam(ownerUid, owner, 'TEAM_CREATE', `Created account for ${cleanName} (${cleanEmail}) with ${roleLabel(roles)} access`);
+    console.log(`[Staff] ✅ created ${cleanEmail} (${roles.join(',')}) under owner ${ownerUid}`);
     return res.status(200).json({ success: true, authUid: userRecord.uid, staffId: staffRef.id });
   } catch (err) {
     console.error('[Staff] ❌ create-staff-account failed:', err.message);
-    const message = err.code === 'auth/email-already-exists'
-      ? 'This email already has an account on RadiExpense.'
-      : (NODE_ENV === 'production' ? 'Could not create staff login.' : err.message);
-    return res.status(500).json({ error: message });
+    if (userRecord) await Promise.allSettled([authAdmin.deleteUser(userRecord.uid), db.collection('staffLinks').doc(userRecord.uid).delete(), staffRef.delete()]);
+    if (err.code === 'auth/email-already-exists') return res.status(409).json({ error: 'This email already has an account on RadiExpense.' });
+    return res.status(500).json({ error: userRecord ? 'Could not send the login email, so the account was not created. Check the address and try again.' : 'Could not create the login.' });
   }
 });
 
@@ -790,25 +788,49 @@ async function requireMyStaff(req, res, next) {
   const link = authUid && (await db.collection('staffLinks').doc(authUid).get().catch(() => null))?.data();
   if (!link || link.ownerUid !== req.user.uid) return res.status(403).json({ error: 'That is not one of your staff accounts.' });
   req.staff = { authUid, ...link };
-  req.businessName = (await db.collection('users').doc(req.user.uid).get()).data()?.businessName || 'your team';
+  req.owner = (await db.collection('users').doc(req.user.uid).get()).data() || {};
+  req.businessName = req.owner.businessName || 'your team';
   next();
 }
 
 // ─── POST /api/reset-staff-password ────────────────────────────────────────
 // Body: { authUid }
 app.post('/api/reset-staff-password', requireUser, requireMyStaff, async (req, res) => {
-  const { authUid, name, role } = req.staff;
+  const { authUid, name } = req.staff; const role = roleLabel(req.staff.roles || LEGACY_ROLES[req.staff.role] || []);
   const password = generatePassword();
   try {
     const { email } = await authAdmin.updateUser(authUid, { password });
     await authAdmin.revokeRefreshTokens(authUid);
     await sendMail(email, 'Your RadiExpense password was reset', buildStaffPasswordResetEmailHtml({
       name: esc(name), email: esc(email), password, role: esc(role), businessName: esc(req.businessName), loginUrl: 'https://radiexpense.slirus.com/login' }));
+    await auditTeam(req.user.uid, req.owner, 'TEAM_PASSWORD_RESET', `Reset password for ${name} (${email})`);
     console.log(`[Staff] ✅ password reset for ${email}`);
     res.json({ success: true });
   } catch (err) {
     console.error('[Staff] ❌ reset-staff-password failed:', err.message);
     res.status(500).json({ error: 'Reset failed.' });
+  }
+});
+
+// ─── POST /api/update-staff-access ─────────────────────────────────────────
+// Body: { authUid, roles, name? }. Changes what a team member can open; effective immediately (rules read it live).
+app.post('/api/update-staff-access', requireUser, requireMyStaff, async (req, res) => {
+  const { roles } = req.body || {};
+  if (!validRoles(roles)) return res.status(400).json({ error: 'Choose at least one access: POS, Inventory or Books.' });
+  const name = req.body.name === undefined ? undefined : String(req.body.name).trim();
+  if (name !== undefined && name.length < 3) return res.status(400).json({ error: 'Enter the person’s full name.' });
+  const { authUid, staffId, name: oldName } = req.staff;
+  try {
+    const batch = db.batch();
+    batch.update(db.collection('staffLinks').doc(authUid), { roles, role: legacyRole(roles), ...(name && { name }) });
+    if (staffId) batch.update(db.collection('staff').doc(staffId), { roles, role: roleLabel(roles), ...(name && { name }) });
+    await batch.commit();
+    if (name) await authAdmin.updateUser(authUid, { displayName: name });
+    await auditTeam(req.user.uid, req.owner, 'TEAM_UPDATE', `Changed ${name || oldName}: access = ${roleLabel(roles)}`);
+    res.json({ success: true });
+  } catch (err) {
+    console.error('[Staff] ❌ update-staff-access failed:', err.message);
+    res.status(500).json({ error: 'Could not update this account.' });
   }
 });
 
@@ -821,6 +843,7 @@ app.post('/api/delete-staff-account', requireUser, requireMyStaff, async (req, r
     await authAdmin.deleteUser(authUid).catch((e) => { if (e.code !== 'auth/user-not-found') throw e; });
     await db.collection('staffLinks').doc(authUid).delete();
     if (staffId) await db.collection('staff').doc(staffId).delete();
+    await auditTeam(req.user.uid, req.owner, 'TEAM_DELETE', `Deleted account of ${name}${email ? ` (${email})` : ''}`);
     if (email) await sendMail(email, 'Your RadiExpense access was removed', buildStaffRemovedEmailHtml({ name: esc(name), businessName: esc(req.businessName) })).catch(logMail);
     res.json({ success: true });
   } catch (err) {

@@ -6,6 +6,10 @@ import { isProActive } from '../../shared/tiers.js';
 
 const Ctx = createContext({ loading: true });
 export const useAuth = () => useContext(Ctx);
+// What a team account may open. The owner has all three. Old staffLinks that only have a single `role` are mapped.
+const ALL_ACCESS = ['pos', 'inventory', 'books'];
+const LEGACY = { manager: ALL_ACCESS, accountant: ['books'], storekeeper: ['inventory'], cashier: ['pos'] };
+const accessOf = (link) => (!link ? ALL_ACCESS : Array.isArray(link.roles) ? link.roles : LEGACY[String(link.role || '').toLowerCase()] || []);
 const IDLE_MS = Number(import.meta.env.VITE_IDLE_LOGOUT_MINUTES || 30) * 60_000;
 
 export function AuthProvider({ children }) {
@@ -21,6 +25,7 @@ export function AuthProvider({ children }) {
       const push = () => ready.p && ready.l && ready.a && setState({
         loading: false, user, profile: acc.profile, isStaff: !!acc.link, role: String(acc.link?.role || 'owner').toLowerCase(),
         ownerUid: acc.link?.ownerUid || user.uid, isAdmin: acc.isAdmin,
+        roles: accessOf(acc.link),                                          // e.g. ['pos','books'] — use roles.includes('pos') to show/hide screens
         verified: user.emailVerified || !!acc.link,                         // staff are created by the owner
         isPro: isProActive(acc.profile), suspended: !!acc.profile?.suspended,
       });

@@ -21,7 +21,7 @@ const COLS = [
 const DEFAULT = ['stock', 'price', 'category', 'expiry'];
 
 /** Pro "customised table": the user picks columns (including any custom fields from their Excel sheet) and sorts by any of them. */
-export default function ItemsTable({ rows, info, customKeys, ownerUid, onOpen }) {
+export default function ItemsTable({ rows, info, customKeys, ownerUid, onOpen, onRestock }) {
   const key = `radi.cols.${ownerUid}`;
   const [shown, setShown] = useState(() => { try { return JSON.parse(localStorage.getItem(key)) || DEFAULT; } catch { return DEFAULT; } });
   const [sort, setSort] = useState({ id: 'name', dir: 1 });
@@ -47,12 +47,13 @@ export default function ItemsTable({ rows, info, customKeys, ownerUid, onOpen })
       </details>
       <div className="overflow-x-auto rounded-3xl bg-white shadow-premium">
         <table className="w-full text-left text-sm">
-          <thead><tr className="text-xs text-gray-500">{head('name', 'Item')}{cols.map((c) => <th key={c.id} className={`whitespace-nowrap p-3 ${c.num ? 'text-right' : ''}`}><button onClick={() => setSort({ id: c.id, dir: sort.id === c.id ? -sort.dir : 1 })} className="font-black">{c.label}{sort.id === c.id ? (sort.dir > 0 ? ' ▲' : ' ▼') : ''}</button></th>)}</tr></thead>
+          <thead><tr className="text-xs text-gray-500">{head('name', 'Item')}{cols.map((c) => <th key={c.id} className={`whitespace-nowrap p-3 ${c.num ? 'text-right' : ''}`}><button onClick={() => setSort({ id: c.id, dir: sort.id === c.id ? -sort.dir : 1 })} className="font-black">{c.label}{sort.id === c.id ? (sort.dir > 0 ? ' ▲' : ' ▼') : ''}</button></th>)}{onRestock && <th className="p-3" />}</tr></thead>
           <tbody>
-            {!sorted.length && <tr><td colSpan={cols.length + 1} className="p-6 text-center text-gray-500">No items match.</td></tr>}
+            {!sorted.length && <tr><td colSpan={cols.length + 1 + (onRestock ? 1 : 0)}className="p-6 text-center text-gray-500">No items match.</td></tr>}
             {sorted.map((p) => <tr key={p.id} onClick={() => onOpen(p)} className="cursor-pointer border-t hover:bg-orange-50">
               <td className="max-w-[14rem] truncate p-3 font-bold">{p.name}</td>
-              {cols.map((c) => <td key={c.id} className={`whitespace-nowrap p-3 ${c.num ? 'text-right' : ''}`}>{c.show(p, info.get(p.id) || { n: 0, value: 0 })}</td>)}</tr>)}
+              {cols.map((c) => <td key={c.id} className={`whitespace-nowrap p-3 ${c.num ? 'text-right' : ''}`}>{c.show(p, info.get(p.id) || { n: 0, value: 0 })}</td>)}
+              {onRestock && <td className="p-3 text-right"><button onClick={(e) => { e.stopPropagation(); onRestock(p); }} className="rounded-xl border-2 border-gray-200 px-3 py-1 text-xs font-black hover:border-orange-400">Restock</button></td>}</tr>)}
           </tbody>
         </table>
       </div>

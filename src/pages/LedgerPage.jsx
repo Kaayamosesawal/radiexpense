@@ -5,6 +5,7 @@ import { db } from '../firebase/config.js';
 import { useBusiness } from '../lib/business.js';
 import { useLive, ugx } from '../hooks/useLive.js';
 import { Alert, Chip, btn } from '../components/ui.jsx';
+import Payables from '../features/inventory/Payables.jsx';
 
 const TONE = { DONE: 'green', PENDING: 'amber', FAILED: 'red', DEAD: 'red' };
 
@@ -19,6 +20,10 @@ export default function LedgerPage() {
   return (
     <div className="space-y-4 p-4">
       <h1 className="text-xl font-black">Books</h1><Alert>{je.error || jobs.error}</Alert><Alert kind="success">{msg}</Alert>
+      <section>
+        <h2 className="mb-2 font-black">Supplier payables <span className="text-xs font-normal text-gray-400">(goods received on credit)</span></h2>
+        <Payables biz={biz} />
+      </section>
       <section className="rounded-3xl bg-white p-4 shadow-premium">
         <h2 className="mb-2 font-black">Journal entries <span className="text-xs font-normal text-gray-400">(immutable)</span></h2>
         {!je.items.length && <p className="text-sm text-gray-500">Nothing posted yet. Make a sale or receive stock.</p>}

@@ -43,7 +43,7 @@ export async function createProfile(user, profile) {
 export const resendVerification = (user) => post('/api/send-verification-email', {});
 
 // Only identity/contact fields can be edited here — plan, tier, EFRIS etc. are server-only (see firestore.rules).
-const EDITABLE = ['fullName', 'businessName', 'businessType', 'phone', 'address', 'district', 'tin'];
+const EDITABLE = ['fullName', 'businessName', 'businessType', 'phone', 'address', 'district', 'tin', 'brn'];
 export const updateProfile = (uid, patch) =>
   updateDoc(doc(db, 'users', uid), { ...Object.fromEntries(EDITABLE.filter((k) => k in patch).map((k) => [k, patch[k]])), updatedAt: serverTimestamp() });
 

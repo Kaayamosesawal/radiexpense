@@ -5,6 +5,8 @@ import { useAuth } from '../hooks/useAuth.jsx';
 import { authMessage, lockRemainingMs, login, logout, register, createProfile, resendVerification, resetPassword } from '../firebase/accounts.js';
 import { BUSINESS_TYPES } from '../../shared/tiers.js';
 import { Alert, Field, btn, inputCls } from '../components/ui.jsx';
+import TermsViewer from '../components/Terms.jsx';
+import { TERMS_VERSION } from '../config/terms.js';
 
 export const SUPPORT_EMAIL = 'radiexpense@slirus.com';
 const REQUIRE_VERIFIED = import.meta.env.VITE_REQUIRE_VERIFIED_EMAIL !== 'false';
@@ -18,6 +20,8 @@ export const PASSWORD_RULES = [
 ];
 export const strongPassword = (p) => PASSWORD_RULES.every((r) => r.test(p));
 const phoneOk = (v) => /^(\+?256|0)7\d{8}$/.test(v.replace(/[\s-]/g, ''));
+// URSB Business / Entity Registration Number: letters, digits, "/" and "-" only (kept lenient on purpose)
+export const brnOk = (v) => /^[A-Za-z0-9/-]{5,20}$/.test(v);
 
 function Logo({ title }) {
   return (
@@ -55,7 +59,7 @@ function LoginForm() {
     </form>);
 }
 
-const EMPTY = { fullName: '', businessName: '', businessType: 'retail', phone: '', address: '', district: '', tin: '' };
+const EMPTY = { fullName: '', businessName: '', businessType: 'retail', phone: '', address: '', district: '', tin: '', brn: '' };
 
 // existingUser: a login whose profile was never saved finishes registration here
 function RegisterForm({ existingUser, onSubmitting }) {
@@ -70,7 +74,8 @@ function RegisterForm({ existingUser, onSubmitting }) {
     if (form.fullName.trim().length < 3) problem = 'Enter your full name.';
     else if (form.businessName.trim().length < 2) problem = 'Enter your business name.';
     else if (!phoneOk(form.phone)) problem = 'Enter a valid Ugandan phone number (e.g. 0772 123456).';
-    else if (form.tin && !/^\d{10}$/.test(form.tin)) problem = 'A TIN has 10 digits (or leave it blank for now).';
+    else if (form.tin && !/^\d{10}$/.test(form.tin.trim())) problem = 'A TIN has 10 digits (or leave it blank for now).';
+    else if (form.brn && !brnOk(form.brn.trim())) problem = 'Enter the BRN/ERN exactly as on your URSB certificate (or leave it blank).';
     else if (!existingUser && !/^\S+@\S+\.\S+$/.test(email)) problem = 'Enter a valid email address.';
     else if (!existingUser && !strongPassword(password)) problem = 'The password is not strong enough.';
     else if (!existingUser && password !== confirm) problem = 'The passwords do not match.';
@@ -79,7 +84,8 @@ function RegisterForm({ existingUser, onSubmitting }) {
 
     setBusy(true); onSubmitting(true);
     const profile = Object.fromEntries(Object.entries(form).map(([k, v]) => [k, v.trim()]));
-    profile.termsAcceptedAt = Date.now(); profile.termsVersion = '1.0';
+    profile.brn = profile.brn.toUpperCase();
+    profile.termsAcceptedAt = Date.now(); profile.termsVersion = TERMS_VERSION;
     try { existingUser ? await createProfile(existingUser, { ...profile, email: existingUser.email }) : await register(email, password, profile); }
     catch (err) { setError(authMessage(err)); setBusy(false); onSubmitting(false); }
   };
@@ -95,7 +101,8 @@ function RegisterForm({ existingUser, onSubmitting }) {
         <Field label="Phone" required><input className={inputCls} type="tel" autoComplete="tel" placeholder="0772 123456" value={form.phone} onChange={set('phone')} /></Field>
         <Field label="Address / location"><input className={inputCls} value={form.address} onChange={set('address')} /></Field>
         <Field label="District"><input className={inputCls} value={form.district} onChange={set('district')} /></Field>
-        <Field label="URA TIN (optional, needed for EFRIS)" className="sm:col-span-2"><input className={inputCls} inputMode="numeric" maxLength={10} value={form.tin} onChange={set('tin')} /></Field>
+        <Field label="URA TIN (optional, needed for EFRIS)"><input className={inputCls} inputMode="numeric" maxLength={10} value={form.tin} onChange={set('tin')} /></Field>
+        <Field label="BRN / ERN (optional, if registered with URSB)"><input className={inputCls} autoCapitalize="characters" maxLength={20} placeholder="From your URSB certificate" value={form.brn} onChange={set('brn')} /></Field>
         {!existingUser && (<>
           <Field label="Email" required className="sm:col-span-2"><input className={inputCls} type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} /></Field>
           <Field label="Password" required><input className={inputCls} type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} /></Field>
@@ -104,9 +111,10 @@ function RegisterForm({ existingUser, onSubmitting }) {
             {PASSWORD_RULES.map((r) => <li key={r.label} className={r.test(password) ? 'font-bold text-green-700' : 'text-gray-400'}>✓ {r.label}</li>)}</ul>
         </>)}
       </div>
+      <TermsViewer />
       <label className="flex items-start gap-2 text-sm">
         <input type="checkbox" className="mt-1 accent-orange-500" checked={agree} onChange={(e) => setAgree(e.target.checked)} />
-        <span>I accept the RadiExpense Terms and Privacy Policy and confirm the details above are correct. I understand I start on the Free plan.</span></label>
+        <span>I have read and accept the RadiExpense Terms and Privacy Policy for the POS, Inventory and Finance features, and confirm the details above are correct. I understand I start on the Free plan and that I am responsible for any team accounts I create.</span></label>
       <Alert>{error}</Alert>
       <button type="submit" className={`${btn.primary} w-full`} disabled={busy}>{busy ? 'Creating…' : 'Create account'}</button>
     </form>);
@@ -146,7 +154,7 @@ export default function Authentication() {
               <button key={k} type="button" onClick={() => setMode(k)} className={`rounded-xl py-2 text-sm font-black ${mode === k ? 'bg-white shadow' : 'text-gray-500'}`}>{l}</button>))}
           </div>
           {mode === 'login' ? <LoginForm /> : <RegisterForm onSubmitting={setSubmitting} />}
-          <p className="text-center text-xs text-gray-400">Staff: use the login your manager emailed you. Help: {SUPPORT_EMAIL}</p>
+          <p className="text-center text-xs text-gray-400">Staff: use the login your owner emailed you (you can change the password in Account). Help: {SUPPORT_EMAIL}</p>
         </>)}
       </div>
     </div>);
