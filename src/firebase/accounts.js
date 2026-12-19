@@ -6,19 +6,21 @@ import { doc, setDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
 import { auth, db } from './config.js';
 import { api } from '../lib/business.js';
 
-const post = (path, body) => api(path, { method: 'POST', body }).catch(() => {});
+// Resolves true/false instead of throwing, so sign-up never fails just because an email could not be queued.
+const post = (path, body) => api(path, { method: 'POST', body }).then(() => true, () => false);
 
 // ── Login throttle (client-side speed bump; Firebase also rate-limits server-side) ──
 const LOCK_KEY = 'radi.loginLock', MAX_FAILS = 5, LOCK_MS = 5 * 60_000;
-export const lockRemainingMs = () => { try { return Math.max((JSON.parse(localStorage.getItem(LOCK_KEY))?.until || 0) - Date.now(), 0); } catch { return 0; } };
+const readLock = () => { try { return JSON.parse(localStorage.getItem(LOCK_KEY)) || {}; } catch { return {}; } };   // corrupt data or private mode must never block login
+export const lockRemainingMs = () => Math.max((readLock().until || 0) - Date.now(), 0);
 function noteFailure() {
-  const s = JSON.parse(localStorage.getItem(LOCK_KEY) || '{}'); const count = (s.until > Date.now() ? 0 : s.count || 0) + 1;
-  localStorage.setItem(LOCK_KEY, JSON.stringify(count >= MAX_FAILS ? { count: 0, until: Date.now() + LOCK_MS } : { count, until: 0 }));
+  const s = readLock(); const count = (s.until > Date.now() ? 0 : s.count || 0) + 1;
+  try { localStorage.setItem(LOCK_KEY, JSON.stringify(count >= MAX_FAILS ? { count: 0, until: Date.now() + LOCK_MS } : { count, until: 0 })); } catch { /* private mode */ }
 }
 
 export async function login(email, password) {
   if (lockRemainingMs()) throw Object.assign(new Error('locked'), { code: 'app/locked' });
-  try { const c = await signInWithEmailAndPassword(auth, email.trim(), password); localStorage.removeItem(LOCK_KEY); return c.user; }
+  try { const c = await signInWithEmailAndPassword(auth, email.trim(), password); try { localStorage.removeItem(LOCK_KEY); } catch { /* ignore */ } return c.user; }
   catch (e) { if (['auth/invalid-credential', 'auth/wrong-password', 'auth/user-not-found'].includes(e.code)) noteFailure(); throw e; }
 }
 
@@ -40,7 +42,8 @@ export async function createProfile(user, profile) {
   post('/api/send-welcome-email', { fullName: profile.fullName, businessName: profile.businessName });
 }
 
-export const resendVerification = (user) => post('/api/send-verification-email', {});
+/** Resolves true if the email was queued, false if the server could not be reached or refused (e.g. too many requests). */
+export const resendVerification = () => post('/api/send-verification-email', {});
 
 // Only identity/contact fields can be edited here — plan, tier, EFRIS etc. are server-only (see firestore.rules).
 const EDITABLE = ['fullName', 'businessName', 'businessType', 'phone', 'address', 'district', 'tin', 'brn'];
@@ -52,7 +55,13 @@ export async function changePassword(current, next) {
   await reauthenticateWithCredential(u, EmailAuthProvider.credential(u.email, current));
   await updatePassword(u, next);
 }
-export const logoutEverywhere = async () => { await api('/api/auth/revoke-sessions', { method: 'POST' }); await signOut(auth); };
+// Always signs out THIS device, even when the server is unreachable. Other devices are signed out when the server call succeeds.
+export const logoutEverywhere = async () => {
+  let others = true;
+  try { await api('/api/auth/revoke-sessions', { method: 'POST' }); } catch { others = false; }
+  await signOut(auth);
+  return others;
+};
 
 export function authMessage(err) {
   const m = {

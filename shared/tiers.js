@@ -1,5 +1,5 @@
 // Shared by the React app (UI gating) and the Node server (real enforcement).
-import { MAX_TEAM, MODULES } from './teamAccess.js';
+import { MAX_TEAM, MODULES, has } from './teamAccess.js';
 
 export const PAY_URL = 'https://slirus.com/pay';
 
@@ -58,10 +58,10 @@ export const MODULE_PERMISSIONS = {
  *  Never promotes a team member: a link with no valid role or area gets NO access. */
 export function roleOfLink(link) {
   if (!link) return 'owner';
-  const areas = Array.isArray(link.roles) ? [...new Set(link.roles.map((r) => String(r).toLowerCase()).filter((r) => Object.hasOwn(MODULES, r)))] : [];
+  const areas = Array.isArray(link.roles) ? [...new Set(link.roles.map((r) => String(r).toLowerCase()).filter((r) => has(MODULES, r)))] : [];
   if (areas.length) return areas;
   const named = String(link.role || '').toLowerCase();
-  return named !== 'owner' && Object.hasOwn(ROLE_PERMISSIONS, named) ? named : [];
+  return named !== 'owner' && has(ROLE_PERMISSIONS, named) ? named : [];
 }
 
 const permCache = new Map();

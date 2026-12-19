@@ -8,5 +8,8 @@ export const MODULES = {
   books: { label: 'Books', hint: 'Journal, finance reports, supplier payments' },
 };
 
+// Safe on every browser (the newer built-in shortcut fails on phones older than Chrome 93).
+export const has = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+
 export const validRoles = (r) =>
-  Array.isArray(r) && r.length > 0 && new Set(r).size === r.length && r.every((x) => Object.hasOwn(MODULES, x));
+  Array.isArray(r) && r.length > 0 && new Set(r).size === r.length && r.every((x) => has(MODULES, x));

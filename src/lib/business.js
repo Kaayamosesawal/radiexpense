@@ -7,10 +7,15 @@ export const API = import.meta.env.VITE_API_URL || 'http://localhost:4000';
 
 export async function api(path, { method = 'GET', body } = {}) {
   const token = await getAuth().currentUser?.getIdToken();
-  const res = await fetch(`${API}${path}`, {
-    method, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-    body: body ? JSON.stringify(body) : undefined,
-  });
+  let res;
+  try {
+    res = await fetch(`${API}${path}`, {
+      method, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  } catch {   // network down or server unreachable: the browser's raw message is just "Failed to fetch"
+    throw Object.assign(new Error('Can’t reach the server. Check your internet connection, or try again in a minute.'), { network: true });
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw Object.assign(new Error(data.error || 'Request failed'), { status: res.status, upgrade: data.upgrade });
   return data;

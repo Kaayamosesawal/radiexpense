@@ -186,7 +186,7 @@ export async function recordSale(biz, { saleId, branchId = 'main', lines, tender
       tx.set(ref('stockMovements', `${saleId}_${i}`), { uid, branchId, productId: w.pid, type: 'SALE', qty: -w.q, value: w.cost, refId: saleId, createdAt: Date.now() });
     });
     saleLines.filter((l) => l.overridden).forEach((l, i) => tx.set(ref('auditLogs', `${saleId}_ovr${i}`),
-      { uid, actor: biz.uid, action: 'PRICE_OVERRIDE', productId: l.productId, price: l.unitPrice, at: Date.now() }));
+      { uid, actor: biz.uid, action: 'PRICE_OVERRIDE', productId: l.productId, price: l.unitPrice, at: Date.now(), createdAt: Date.now() }));
     if (efrisOn(biz)) { const j = efrisJob({ uid, type: 'INVOICE', refId: saleId, payload: { sale } }); tx.set(ref('efrisQueue', j.id), j); }
     return { duplicate: false, sale: { id: saleId, ...sale } };
   });
@@ -234,10 +234,11 @@ export async function saveEfrisSettings(biz, { tin, deviceNo, enabled }) {
 }
 
 // ── Goods received (used by the Restock button), stock adjustments and returns ──
-// Accounts payable. receiptEntry (shared/ledger.js) supplies the inventory and cash accounts; only the payable account is named here.
+// Supplier credit is journalled as Dr Inventory / Cr cash paid / Cr Accounts Payable owed, and settled with
+// Dr Accounts Payable / Cr cash. receiptEntry (shared/ledger.js) supplies the inventory and cash accounts; only the payable account is named here.
 // If your chart of accounts uses another code for "Accounts payable", change it in this one place.
 const ACCT_PAYABLE = { account: '2100', accountName: 'Accounts payable' };
-const PAYER_ROLES = ['owner', 'manager', 'accountant'];
+const PAYER_ROLES = ['owner', 'manager', 'accountant'];   // same people the rules' canPaySuppliers allows
 
 /** The ledger's own receipt entry is Dr inventory / Cr cash. Part-paid or unpaid goods split the credit: cash for what was paid, payable for the rest. */
 function purchaseEntry(base, total, paid) {
@@ -329,7 +330,7 @@ export async function adjustStock(biz, { adjId, branchId = 'main', productId, qt
     tx.set(stockRef, { ...next, uid, branchId, productId, updatedAt: Date.now() }, { merge: true });
     tx.set(ref('stockMovements', adjId), { uid, branchId, productId, type, qty: qtyDelta, value, reason, refId: adjId, createdAt: Date.now() });
     if (value) tx.set(ref('journalEntries', `je_${type}_${adjId}`), { ...L.adjustmentEntry({ uid, branchId, adjId, value, eventType: type, actor: { uid: biz.uid } }), createdAt: Date.now() });
-    tx.set(ref('auditLogs', adjId), { uid, actor: biz.uid, action: type, productId, qtyDelta, reason, at: Date.now() });
+    tx.set(ref('auditLogs', adjId), { uid, actor: biz.uid, action: type, productId, qtyDelta, reason, at: Date.now(), createdAt: Date.now() });
     return { duplicate: false, value };
   });
 }
