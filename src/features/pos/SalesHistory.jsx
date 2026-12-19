@@ -1,55 +1,115 @@
 import { useEffect, useState } from 'react';
 import { getFirestore, collection, query, where, onSnapshot } from 'firebase/firestore';
-import { toReceipt, printReceipt, getWidth, setWidth } from './receipt.js';
+import { toReceipt, printReceipt, printInvoice, whatsappLink, getWidth, setWidth, METHODS } from './receipt.js';
 
 const day = (ms) => new Date(ms).toLocaleDateString('en-CA'); // YYYY-MM-DD, local time
 // Quote every cell, and stop spreadsheets treating text as a formula
 const cell = (v) => `"${String(v).replace(/^([=+\-@])/, "'$1").replace(/"/g, '""')}"`;
+const STATUS = { paid: 'Paid', part: 'Part paid', unpaid: 'Unpaid' };
 
-export default function SalesHistory({ uid, shop, queued }) {
-  const [saved, setSaved] = useState([]); const [error, setError] = useState('');
+export default function SalesHistory({ uid, shop, queued, onPay }) {
+  const [sales, setSales] = useState([]); const [pays, setPays] = useState([]); const [error, setError] = useState('');
   const [roll, setRoll] = useState(getWidth);
   const [from, setFrom] = useState(day(Date.now())); const [to, setTo] = useState(day(Date.now()));
+  const [show, setShow] = useState('all'); // all | owing | paid
+  const [payFor, setPayFor] = useState(null); const [amount, setAmount] = useState(''); const [payMethod, setPayMethod] = useState('cash');
 
   useEffect(() => onSnapshot(query(collection(getFirestore(), 'sales'), where('uid', '==', uid)),
-    (s) => setSaved(s.docs.map((d) => toReceipt(d.id, d.data()))),
+    (s) => setSales(s.docs.map((d) => ({ id: d.id, ...d.data() }))),
+    (e) => setError(e.message)), [uid]);
+  useEffect(() => onSnapshot(query(collection(getFirestore(), 'payments'), where('uid', '==', uid)),
+    (s) => setPays(s.docs.map((d) => ({ id: d.id, ...d.data() }))),
     (e) => setError(e.message)), [uid]);
 
-  const done = new Set(saved.map((r) => r.id));
+  // Saved payments plus any still waiting to sync, grouped by sale
+  const paidIds = new Set(pays.map((p) => p.id));
+  const bySale = new Map();
+  [...pays, ...queued.filter((p) => p.type === 'payment' && !paidIds.has(p.paymentId))
+    .map((p) => ({ id: p.paymentId, saleId: p.saleId, amount: p.amount, method: p.method, received: p.received, paidAt: p.paidAt }))]
+    .forEach((p) => bySale.set(p.saleId, [...(bySale.get(p.saleId) || []), p]));
+
+  const done = new Set(sales.map((s) => s.id));
+  const today = day(Date.now());
   const rows = [
-    ...saved,
-    ...queued.filter((s) => s.receipt && !done.has(s.saleId)).map((s) => ({ ...toReceipt(s.saleId, { ...s, lines: s.receipt }), waiting: true })),
-  ].filter((r) => day(r.date) >= from && day(r.date) <= to).sort((a, b) => b.date - a.date);
+    ...sales.map((s) => ({ id: s.id, sale: s })),
+    ...queued.filter((s) => !s.type && s.receipt && !done.has(s.saleId)).map((s) => ({ id: s.saleId, sale: { ...s, lines: s.receipt }, waiting: true })),
+  ].map(({ id, sale, waiting }) => ({ ...toReceipt(id, sale, bySale.get(id) || []), waiting }))
+    // "Owing" ignores the date range: an unpaid invoice matters however old it is
+    .filter((r) => show === 'owing' ? r.balance > 0 : day(r.date) >= from && day(r.date) <= to && (show !== 'paid' || r.balance === 0))
+    .sort((a, b) => b.date - a.date);
 
   const exportCsv = () => {
-    const table = [['Receipt', 'Date', 'Items', 'Total', 'VAT', 'Method', 'Received', 'Change', 'Status'],
-      ...rows.map((r) => [r.id, new Date(r.date).toLocaleString(), r.lines.map((l) => `${l.qty} x ${l.name}`).join('; '),
-        r.total, r.vat, r.method, r.received, r.change, r.waiting ? 'Waiting to sync' : 'Synced'])];
+    const table = [['Receipt', 'Date', 'Customer', 'Items', 'Total', 'VAT', 'Paid', 'Balance', 'Due date', 'Method', 'Received', 'Change', 'Payment status', 'Sync status'],
+      ...rows.map((r) => [r.id, new Date(r.date).toLocaleString(), r.customer?.name || '', r.lines.map((l) => `${l.qty} x ${l.name}`).join('; '),
+        r.total, r.vat, r.paid, r.balance, r.dueDate, r.method, r.received, r.change, STATUS[r.status], r.waiting ? 'Waiting to sync' : 'Synced'])];
     const url = URL.createObjectURL(new Blob(['\ufeff' + table.map((r) => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv' }));
-    Object.assign(document.createElement('a'), { href: url, download: `sales-${from}-to-${to}.csv` }).click();
+    Object.assign(document.createElement('a'), { href: url, download: `sales-${show === 'owing' ? 'owing' : `${from}-to-${to}`}.csv` }).click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
+
+  const startPay = (r) => { setPayFor(r.id); setAmount(String(r.balance)); setPayMethod('cash'); };
+  const savePay = (r) => {
+    const n = Math.round(Number(amount));
+    if (!(n > 0 && n <= r.balance)) return;
+    const p = { paymentId: crypto.randomUUID(), saleId: r.id, method: payMethod, amount: n, received: n, paidAt: Date.now() };
+    onPay(p); setPayFor(null);
+    // the receipt is made now, from this payment (works offline)
+    printReceipt(r, shop, { amount: n, method: METHODS[payMethod], received: n, date: p.paidAt, balanceAfter: r.balance - n });
+  };
+  const btn = 'rounded border px-2 py-1';
 
   return (
     <section className="mt-4 rounded-3xl bg-white p-4 shadow-premium">
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="mr-auto font-black">Sales history</h2>
+        <select aria-label="Show" value={show} onChange={(e) => setShow(e.target.value)} className="rounded border p-1 text-sm">
+          <option value="all">All sales</option><option value="owing">Owing (unpaid or part paid)</option><option value="paid">Paid</option>
+        </select>
         <select aria-label="Receipt paper width" value={roll} onChange={(e) => { setRoll(Number(e.target.value)); setWidth(e.target.value); }} className="rounded border p-1 text-sm">
           <option value={80}>80mm receipt</option><option value={58}>58mm receipt</option>
         </select>
-        <input type="date" aria-label="From" value={from} onChange={(e) => setFrom(e.target.value)} className="rounded border p-1 text-sm" />
-        <input type="date" aria-label="To" value={to} onChange={(e) => setTo(e.target.value)} className="rounded border p-1 text-sm" />
+        {show !== 'owing' && <>
+          <input type="date" aria-label="From" value={from} onChange={(e) => setFrom(e.target.value)} className="rounded border p-1 text-sm" />
+          <input type="date" aria-label="To" value={to} onChange={(e) => setTo(e.target.value)} className="rounded border p-1 text-sm" />
+        </>}
         <button type="button" onClick={exportCsv} disabled={!rows.length} className="rounded-xl border px-3 py-1 text-sm font-bold disabled:opacity-40">Export to Excel (CSV)</button>
       </div>
-      <p className="mt-2 text-sm font-bold">{rows.length} sales, UGX {rows.reduce((s, r) => s + r.total, 0).toLocaleString()}</p>
+      <p className="mt-2 text-sm font-bold">{rows.length} sales, UGX {rows.reduce((s, r) => s + r.total, 0).toLocaleString()}
+        {rows.some((r) => r.balance > 0) && <span className="text-orange-600">, owing UGX {rows.reduce((s, r) => s + r.balance, 0).toLocaleString()}</span>}</p>
       {error && <p className="text-sm text-red-600">{error}</p>}
-      <ul className="max-h-96 divide-y overflow-y-auto">{rows.map((r) => (
-        <li key={r.id} className="flex items-center justify-between gap-2 py-2 text-sm">
-          <span className="min-w-0"><span className="block truncate">{r.lines.map((l) => `${l.qty} x ${l.name}`).join(', ')}</span>
-            <span className="text-xs text-gray-500">{new Date(r.date).toLocaleString()}, {r.method}{r.waiting && ', waiting to sync'}</span></span>
-          <span className="flex shrink-0 items-center gap-2"><b>UGX {r.total.toLocaleString()}</b>
-            <button type="button" onClick={() => printReceipt(r, shop)} className="rounded border px-2 py-1">Receipt</button></span>
-        </li>))}</ul>
+      <ul className="max-h-96 divide-y overflow-y-auto">{rows.map((r) => {
+        const overdue = r.balance > 0 && r.dueDate && r.dueDate < today;
+        return (
+        <li key={r.id} className="py-2 text-sm">
+          <div className="flex items-center justify-between gap-2">
+            <span className="min-w-0">
+              <span className="block truncate">{r.customer && <b>{r.customer.name}: </b>}{r.lines.map((l) => `${l.qty} x ${l.name}`).join(', ')}</span>
+              <span className="text-xs text-gray-500">{new Date(r.date).toLocaleString()}{r.method && `, ${r.method}`}{r.waiting && ', waiting to sync'}</span>
+              {r.balance > 0 && <span className={`block text-xs font-bold ${overdue ? 'text-red-600' : 'text-orange-600'}`}>
+                {STATUS[r.status]}, owes UGX {r.balance.toLocaleString()}{r.dueDate && `, due ${r.dueDate}`}{overdue && ' (overdue)'}</span>}
+            </span>
+            <b className="shrink-0">UGX {r.total.toLocaleString()}</b>
+          </div>
+          <div className="mt-1 flex flex-wrap justify-end gap-2">
+            {!r.credit && <button type="button" onClick={() => printReceipt(r, shop)} className={btn}>Receipt</button>}
+            {r.credit && <>
+              <button type="button" onClick={() => printInvoice(r, shop)} className={btn}>Invoice</button>
+              {r.balance > 0 && <a href={whatsappLink(r, shop)} target="_blank" rel="noreferrer" className={btn}>WhatsApp</a>}
+              {r.payments.map((p) => <button key={p.id} type="button" onClick={() => printReceipt(r, shop, p)} className={btn}>Receipt UGX {p.amount.toLocaleString()}</button>)}
+              {r.balance > 0 && !r.waiting && <button type="button" onClick={() => startPay(r)} className={`${btn} bg-orange-50 font-bold`}>Record payment</button>}
+            </>}
+          </div>
+          {payFor === r.id && (
+            <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
+              <input type="text" inputMode="numeric" aria-label="Amount paid" value={amount ? Number(amount).toLocaleString('en-US') : ''} onChange={(e) => setAmount(e.target.value.replace(/\D/g, ''))} className="w-32 rounded border p-1" />
+              <select aria-label="Payment method" value={payMethod} onChange={(e) => setPayMethod(e.target.value)} className="rounded border p-1">
+                {Object.entries(METHODS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+              <button type="button" onClick={() => savePay(r)} disabled={!(Number(amount) > 0 && Number(amount) <= r.balance)} className={`${btn} font-bold disabled:opacity-40`}>Save and print receipt</button>
+              <button type="button" onClick={() => setPayFor(null)} className="text-xs underline">Cancel</button>
+              {Number(amount) > r.balance && <span className="w-full text-right text-xs text-red-600">More than the balance of UGX {r.balance.toLocaleString()}</span>}
+            </div>)}
+        </li>);
+      })}</ul>
     </section>
   );
 }

@@ -1,4 +1,6 @@
 // Shared by the React app (UI gating) and the Node server (real enforcement).
+import { MAX_TEAM, MODULES } from './teamAccess.js';
+
 export const PAY_URL = 'https://slirus.com/pay';
 
 // Silver / Gold / Platinum are all "Pro" — they differ only in length of access.
@@ -8,8 +10,9 @@ export const TIERS = {
   platinum: { label: 'Platinum', months: 12, billingCycle: 'yearly'    },
 };
 
-export const FREE_LIMITS = { products: 100, branches: 1, staff: 2, excelImport: false, efris: false, ledgerReports: false };
-export const PRO_LIMITS  = { products: Infinity, branches: Infinity, staff: Infinity, excelImport: true, efris: true, ledgerReports: true };
+// Numbers are caps; booleans are paid features. Always check through limitsFor()/hasFeature(), never `plan === 'pro'` directly.
+export const FREE_LIMITS = { products: 100, branches: 1, staff: 2, excelImport: false, efris: false, ledgerReports: false, inventoryAnalytics: false, expiryTracking: false, customColumns: false };
+export const PRO_LIMITS  = { products: Infinity, branches: Infinity, staff: MAX_TEAM, excelImport: true, efris: true, ledgerReports: true, inventoryAnalytics: true, expiryTracking: true, customColumns: true };
 
 export const GRACE_DAYS = 3; // matches the server's expiry sweep
 
@@ -21,11 +24,23 @@ export function isProActive(userDoc, now = Date.now()) {
   return exp + GRACE_DAYS * 864e5 > now;
 }
 export const limitsFor = (userDoc) => (isProActive(userDoc) ? PRO_LIMITS : FREE_LIMITS);
+export const hasFeature = (userDoc, feature) => !!limitsFor(userDoc)[feature];
+
+/** For "Pro ends in 3 days" banners: { active, inGrace, expiresAt (ms), daysLeft (negative once expired) }. */
+export function planInfo(userDoc, now = Date.now()) {
+  const raw = userDoc?.planExpiresAt;
+  const expiresAt = raw?.toMillis ? raw.toMillis() : raw?.toDate ? raw.toDate().getTime() : raw ? new Date(raw).getTime() : 0;
+  const active = isProActive(userDoc, now);
+  return { active, inGrace: active && expiresAt > 0 && expiresAt < now, expiresAt, daysLeft: expiresAt ? Math.ceil((expiresAt - now) / 864e5) : null, tier: userDoc?.tier || null };
+}
 
 export const payLink = ({ uid, tier, email }) =>
   `${PAY_URL}?app=radiexpense&tier=${tier}&uid=${encodeURIComponent(uid)}${email ? `&email=${encodeURIComponent(email)}` : ''}`;
 
-// ── Roles ───────────────────────────────────────────────────────────────────
+// ── Roles & access ──────────────────────────────────────────────────────────
+// Two kinds of team access exist, and both are understood:
+//   • access areas  (teamAccess.js MODULES): a member holds one or more of 'pos' | 'inventory' | 'books'
+//   • named roles   (older staff records):   'manager' | 'accountant' | 'storekeeper' | 'cashier'
 export const ROLE_PERMISSIONS = {
   owner:       ['*'],
   manager:     ['sell', 'refund', 'override_price', 'receive', 'adjust', 'writeoff', 'manage_inventory', 'view_reports', 'close_shift', 'expenses'],
@@ -33,10 +48,37 @@ export const ROLE_PERMISSIONS = {
   storekeeper: ['receive', 'adjust', 'manage_inventory'],
   cashier:     ['sell', 'close_shift'],
 };
-export const can = (role, perm) => {
-  const p = ROLE_PERMISSIONS[String(role || '').toLowerCase()] || [];
-  return p.includes('*') || p.includes(perm);
+export const MODULE_PERMISSIONS = {
+  pos:       ['sell', 'close_shift'],
+  inventory: ['receive', 'adjust', 'manage_inventory'],
+  books:     ['view_reports', 'expenses', 'approve_bills', 'lock_period'],
 };
+
+/** The role a signed-in person acts under, from their staffLinks document (null = the owner themself).
+ *  Never promotes a team member: a link with no valid role or area gets NO access. */
+export function roleOfLink(link) {
+  if (!link) return 'owner';
+  const areas = Array.isArray(link.roles) ? [...new Set(link.roles.map((r) => String(r).toLowerCase()).filter((r) => Object.hasOwn(MODULES, r)))] : [];
+  if (areas.length) return areas;
+  const named = String(link.role || '').toLowerCase();
+  return named !== 'owner' && Object.hasOwn(ROLE_PERMISSIONS, named) ? named : [];
+}
+
+const permCache = new Map();
+export function permissionsOf(role) {
+  const key = Array.isArray(role) ? role.join(',') : String(role || '');
+  let set = permCache.get(key); if (set) return set;
+  set = new Set();
+  for (const r of key.split(',')) {
+    const k = r.trim().toLowerCase();
+    if (k === 'owner') { set = new Set(['*']); break; }
+    (ROLE_PERMISSIONS[k] || MODULE_PERMISSIONS[k] || []).forEach((p) => set.add(p));
+  }
+  permCache.set(key, set); return set;
+}
+export const can = (role, perm) => { const p = permissionsOf(role); return p.has('*') || p.has(perm); };
+export const isOwnerRole = (role) => role === 'owner';
+export const roleLabel = (role) => (Array.isArray(role) ? role.map((r) => MODULES[r]?.label || r).join(' + ') : String(role || ''));
 
 // ── Business-type presets (inventory fields the user can still customise) ───
 export const BUSINESS_TYPES = {
@@ -64,13 +106,16 @@ export const IMPORT_COLUMNS = [
   { key: 'expiry',       aliases: ['expiry', 'expiry date', 'exp', 'expires'] },
 ];
 
-/** Maps a sheet's headers → canonical keys. Unmatched headers become custom fields. */
+const ALIAS = new Map(IMPORT_COLUMNS.flatMap((c) => c.aliases.map((al) => [al, c.key])));
+const normHeader = (h) => String(h).trim().toLowerCase().replace(/[_\-]+/g, ' ').replace(/\s+/g, ' ');
+
+/** Maps a sheet's headers → canonical keys. Unmatched headers become custom fields.
+ *  If two headings mean the same field (e.g. "Item" and "Description"), the first wins and the second is kept as a custom field. */
 export function mapHeaders(headers) {
-  const norm = (s) => String(s).trim().toLowerCase().replace(/[_\-]+/g, ' ');
-  const map = {};
+  const map = {}, used = new Set();
   for (const h of headers) {
-    const col = IMPORT_COLUMNS.find((c) => c.aliases.includes(norm(h)));
-    map[h] = col ? col.key : `custom:${String(h).trim()}`;
+    const key = ALIAS.get(normHeader(h));
+    if (key && !used.has(key)) { map[h] = key; used.add(key); } else map[h] = `custom:${String(h).trim()}`;
   }
   return map;
 }
@@ -78,7 +123,7 @@ export function mapHeaders(headers) {
 export function normaliseTax(v, fallback = 'standard') {
   const s = String(v ?? '').trim().toLowerCase();
   if (!s) return fallback;
-  if (['0', '0%', 'zero', 'zero-rated', 'zero rated'].includes(s)) return 'zero';
-  if (['exempt', 'ex', 'e'].includes(s)) return 'exempt';
+  if (['0', '0%', 'zero', 'zero-rated', 'zero rated', 'zerorated'].includes(s)) return 'zero';
+  if (s.startsWith('exempt') || ['ex', 'e', 'no vat', 'none'].includes(s)) return 'exempt';
   return 'standard';
 }

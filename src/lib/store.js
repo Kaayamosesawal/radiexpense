@@ -87,6 +87,9 @@ export async function importProducts(biz, { rows, mapping, branchId = 'main', de
   const idx = new Map();
   existing.docs.forEach((d) => { const p = d.data(); [p.sku, p.barcode, p.name].filter(Boolean).forEach((k) => idx.set(String(k).toLowerCase(), d.id)); });
   const known = new Set(existing.docs.map((d) => d.id));
+  // Current stock for this branch: an import ADDS to what is on hand, so stock matches the movement and journal written below.
+  const stockSnap = await getDocs(query(collection(db, 'stock'), where('uid', '==', uid), where('branchId', '==', branchId)));
+  const stockBy = new Map(stockSnap.docs.map((d) => [d.data().productId, d.data()]));
   let created = 0, updated = 0;
   for (let i = 0; i < good.length; i += 100) {
     const batch = writeBatch(db); let openingValue = 0;
@@ -98,8 +101,13 @@ export async function importProducts(biz, { rows, mapping, branchId = 'main', de
       const { qty, batch: bn, expiry, ...prod } = r;
       batch.set(ref('products', id), { ...prod, uid, updatedAt: Date.now(), ...(isNew && { createdAt: Date.now() }) }, { merge: true });
       if (qty > 0) {
-        openingValue += L.r0(qty * (r.cost || 0));
-        batch.set(ref('stock', sid(branchId, id)), { uid, branchId, productId: id, qty, avgCost: r.cost || 0, batches: bn || expiry ? [{ batch: bn || '', expiry: toIsoDate(expiry), qty }] : [], updatedAt: Date.now() }, { merge: true });
+        const unitCost = r.cost || 0, cur = stockBy.get(id) || { qty: 0, avgCost: 0, batches: [] };
+        const newQty = r3(cur.qty + qty);
+        const avgCost = newQty > 0 ? (Math.max(cur.qty, 0) * (cur.avgCost || 0) + qty * unitCost) / (Math.max(cur.qty, 0) + qty) : unitCost;   // weighted average, like a restock
+        const batches = bn || expiry ? [...(cur.batches || []), { batch: bn || '', expiry: toIsoDate(expiry), qty }] : cur.batches || [];
+        stockBy.set(id, { ...cur, qty: newQty, avgCost, batches });
+        openingValue += L.r0(qty * unitCost);
+        batch.set(ref('stock', sid(branchId, id)), { uid, branchId, productId: id, qty: newQty, avgCost, batches, updatedAt: Date.now() }, { merge: true });
         batch.set(ref('stockMovements'), { uid, branchId, productId: id, type: 'RECEIPT', qty, value: L.r0(qty * (r.cost || 0)), refId: 'excel-import', createdAt: Date.now() });
       }
     }
@@ -112,10 +120,15 @@ export async function importProducts(biz, { rows, mapping, branchId = 'main', de
   return { created, updated, skipped: errors.length, errors: errors.slice(0, 50) };
 }
 
-/** saleId is the idempotency key, so the offline queue can safely retry. */
-export async function recordSale(biz, { saleId, branchId = 'main', lines, tenders }) {
+/**
+ * saleId is the idempotency key, so the offline queue can safely retry.
+ * `tenders` is money actually received. A part-paid or unpaid sale is a CREDIT sale: it needs `credit: true`, a `customer`
+ * and a `dueDate`, and the unpaid rest is booked to receivables here (the client never sends a 'credit' tender).
+ */
+export async function recordSale(biz, { saleId, branchId = 'main', lines, tenders, soldAt, credit = false, customer = null, dueDate = null }) {
   need(biz, 'sell');
   if (!saleId || !lines?.length || !tenders) throw err(400, 'saleId, lines and tenders are required');
+  if (tenders.some((t) => t.method === 'credit' || !(t.amount >= 0))) throw err(400, 'Invalid payment');
   const uid = biz.ownerUid;
   return runTransaction(db, async (tx) => {
     const saleRef = ref('sales', saleId);
@@ -150,11 +163,21 @@ export async function recordSale(biz, { saleId, branchId = 'main', lines, tender
       cogs += cost;
       return { pid, q, cost, next };
     });
-    if (L.r0(tenders.reduce((s, t) => s + t.amount, 0)) !== total) throw err(400, `Payments must equal total ${total}`);
+    const paidNow = L.r0(tenders.reduce((s, t) => s + t.amount, 0)), owed = total - paidNow;
+    if (paidNow > total) throw err(400, `Payments cannot be more than total ${total}`);
+    if (owed > 0) {   // part-paid or unpaid: only allowed as a credit sale to a named customer
+      if (!credit) throw err(400, `Payments must equal total ${total}`);
+      if (!customer?.id || !String(customer.name || '').trim()) throw err(400, 'Choose a customer for a credit sale');
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dueDate || ''))) throw err(400, 'Enter the date the customer will pay by');
+    }
 
-    const je = L.saleEntry({ uid, branchId, saleId, tenders, net, vat, cogs, actor: { uid: biz.uid } });
+    // Dr cash/MoMo for what was paid, Dr receivables for the rest; Cr revenue + VAT as usual
+    const je = L.saleEntry({ uid, branchId, saleId, tenders: owed > 0 ? [...tenders, { method: 'credit', amount: owed }] : tenders, net, vat, cogs, actor: { uid: biz.uid } });
+    const now = Date.now();
     const sale = { uid, branchId, cashierUid: biz.uid, lines: saleLines, net, vat, total, cogs, tenders,
-      journalId: je.id, fiscalStatus: efrisOn(biz) ? 'PENDING' : 'NOT_ENABLED', createdAt: Date.now() };
+      journalId: je.id, fiscalStatus: efrisOn(biz) ? 'PENDING' : 'NOT_ENABLED', createdAt: now, soldAt: Math.min(Number(soldAt) || now, now),
+      paid: paidNow, balance: owed, status: owed === 0 ? 'PAID' : paidNow > 0 ? 'PARTIAL' : 'UNPAID',
+      ...(owed > 0 && { credit: true, dueDate, customer: { id: String(customer.id).slice(0, 100), name: String(customer.name).trim().slice(0, 80), phone: String(customer.phone || '').slice(0, 30) } }) };
 
     tx.set(saleRef, sale);
     tx.set(ref('journalEntries', je.id), { ...je, createdAt: Date.now() });
@@ -169,12 +192,42 @@ export async function recordSale(biz, { saleId, branchId = 'main', lines, tender
   });
 }
 
+/**
+ * A customer pays all or part of a credit sale. paymentId is the idempotency key (the offline queue retries safely).
+ * Dr cash/MoMo, Cr receivables. No EFRIS job: the invoice was reported when the sale was recorded.
+ */
+export async function recordPayment(biz, { paymentId, saleId, amount, method = 'cash', received, paidAt }) {
+  need(biz, 'sell');
+  amount = L.r0(Number(amount));
+  if (!paymentId || !saleId) throw err(400, 'paymentId and saleId are required');
+  if (!(amount > 0)) throw err(400, 'Enter an amount greater than zero');
+  if (method === 'credit' || !L.TENDER_ACCOUNT[method]) throw err(400, 'Choose how the customer paid');
+  const uid = biz.ownerUid;
+  return runTransaction(db, async (tx) => {
+    const payRef = ref('payments', paymentId), saleRef = ref('sales', saleId);
+    const [pay, snap] = await Promise.all([tx.get(payRef), tx.get(saleRef)]);
+    if (pay.exists()) return { duplicate: true };
+    if (!snap.exists() || snap.data().uid !== uid) throw err(404, 'Sale not found');
+    const s = snap.data(), owed = s.balance || 0;
+    if (!s.credit || owed <= 0) throw err(400, 'Nothing is owed on this sale');
+    if (amount > owed) throw err(400, `Only ${owed.toLocaleString()} is still owed on this sale`);
+    const paid = L.r0((s.paid || 0) + amount), balance = L.r0(owed - amount), now = Date.now();
+    const je = L.customerPaymentEntry({ uid, branchId: s.branchId, payId: paymentId, amount, method, actor: { uid: biz.uid } });
+    tx.update(saleRef, { paid, balance, status: balance === 0 ? 'PAID' : 'PARTIAL', updatedAt: now });
+    tx.set(payRef, { uid, branchId: s.branchId, saleId, customerId: s.customer?.id || null, amount, method, received: Number(received) || amount,
+      paidAt: Math.min(Number(paidAt) || now, now), journalId: je.id, cashierUid: biz.uid, createdAt: now });
+    tx.set(ref('journalEntries', je.id), { ...je, createdAt: now });
+    return { duplicate: false, balance };
+  });
+}
+
 export async function requeueEfris(jobId) {
   await updateDoc(ref('efrisQueue', jobId), { status: 'PENDING', attempts: 0, nextAttemptAt: Date.now(), lastError: null, requeuedAt: serverTimestamp() });
 }
 
 export async function saveEfrisSettings(biz, { tin, deviceNo, enabled }) {
   if (biz.role !== 'owner') throw err(403, 'Only the business owner can change EFRIS settings');
+  if (!biz.isPro) throw err(402, 'EFRIS is a Pro feature. Upgrade on your Profile page.');   // firestore.rules only accepts efris changes on Pro
   if (!/^\d{10}$/.test(String(tin || ''))) throw err(400, 'TIN must be 10 digits');
   if (!deviceNo) throw err(400, 'Device number is required');
   await updateDoc(ref('users', biz.ownerUid), { efris: { tin: String(tin), deviceNo: String(deviceNo), enabled: !!enabled } });
@@ -285,6 +338,13 @@ export async function returnSale(biz, { returnId, saleId, lines, restock = true,
   need(biz, 'refund');
   if (!returnId || !saleId || !lines?.length) throw err(400, 'returnId, saleId and lines are required');
   const uid = biz.ownerUid;
+  // What has already been returned on this sale (a transaction can't run queries, so this is read first).
+  // The rules already limit returns to people with Books access, who may list returns.
+  const prior = await getDocs(query(collection(db, 'returns'), where('uid', '==', uid), where('saleId', '==', saleId)));
+  const already = new Map();
+  prior.docs.filter((d) => d.id !== returnId).forEach((d) => (d.data().lines || []).forEach((x) => already.set(x.productId, r3((already.get(x.productId) || 0) + x.qty))));
+  const asked = new Map();
+  lines.forEach((l) => asked.set(l.productId, r3((asked.get(l.productId) || 0) + Number(l.qty))));
   return runTransaction(db, async (tx) => {
     const retRef = ref('returns', returnId);
     const [r, sale] = await Promise.all([tx.get(retRef), tx.get(ref('sales', saleId))]);
@@ -295,7 +355,7 @@ export async function returnSale(biz, { returnId, saleId, lines, restock = true,
     let net = 0, vat = 0, cogs = 0;
     lines.forEach((l, i) => {
       const sl = s.lines.find((x) => x.productId === l.productId);
-      if (!sl || l.qty > sl.qty) throw err(400, 'Return exceeds quantity sold');
+      if (!sl || !(l.qty > 0) || r3(asked.get(l.productId) + (already.get(l.productId) || 0)) > sl.qty) throw err(400, 'Return exceeds quantity sold');
       const sp = L.splitVat(L.r0(sl.unitPrice * l.qty), sl.taxCategory);
       net += sp.net; vat += sp.vat;
       const st = snaps[i].exists() ? snaps[i].data() : { qty: 0, avgCost: 0 };
@@ -303,10 +363,16 @@ export async function returnSale(biz, { returnId, saleId, lines, restock = true,
       if (restock) tx.set(ref('stock', sid(s.branchId, l.productId)), { uid, branchId: s.branchId, productId: l.productId, qty: st.qty + l.qty, updatedAt: Date.now() }, { merge: true });
       tx.set(ref('stockMovements', `${returnId}_${i}`), { uid, branchId: s.branchId, productId: l.productId, type: 'RETURN', qty: restock ? l.qty : 0, value: cost, refId: returnId, quarantined: !restock, createdAt: Date.now() });
     });
-    const je = L.returnEntry({ uid, branchId: s.branchId, returnId, refundMethod, net, vat, cogs, restock, actor: { uid: biz.uid } });
-    tx.set(retRef, { uid, saleId, lines, restock, refundMethod, net, vat, createdAt: Date.now() });
+    // Goods returned from an invoice that is still owing cancel what the customer owes first; only the rest is paid back.
+    const creditPortion = s.credit ? Math.min(net + vat, s.balance || 0) : 0;
+    const je = L.returnEntry({ uid, branchId: s.branchId, returnId, refundMethod, net, vat, cogs, restock, creditPortion, actor: { uid: biz.uid } });
+    tx.set(retRef, { uid, saleId, lines, restock, refundMethod, net, vat, creditPortion, createdAt: Date.now() });
+    if (creditPortion > 0) {
+      const balance = L.r0(s.balance - creditPortion);
+      tx.update(ref('sales', saleId), { balance, credited: L.r0((s.credited || 0) + creditPortion), status: balance === 0 ? 'PAID' : s.status, updatedAt: Date.now() });
+    }
     tx.set(ref('journalEntries', je.id), { ...je, createdAt: Date.now() });
     if (efrisOn(biz) && s.fiscalStatus !== 'NOT_ENABLED') { const j = efrisJob({ uid, type: 'CREDIT_NOTE', refId: returnId, payload: { saleId, lines, net, vat } }); tx.set(ref('efrisQueue', j.id), j); }
-    return { duplicate: false, refund: net + vat };
+    return { duplicate: false, refund: net + vat - creditPortion, creditPortion };   // refund = money handed back
   });
 }

@@ -3,11 +3,13 @@ import { Crown, Download, KeyRound, Lock, LogOut, Pencil, ScrollText, ShieldChec
 import { useAuth } from '../hooks/useAuth.jsx';
 import { useBusiness } from '../lib/business.js';
 import { printPdf } from '../lib/pdf.js';
+import { printProfileWithTerms } from '../lib/profilePdf.js';
 import { saveEfrisSettings } from '../lib/store.js';
 import { authMessage, changePassword, logoutEverywhere, updateProfile } from '../firebase/accounts.js';
-import { createMember, deleteMember, listAuditLogs, listTeam, resetMemberPassword, updateMember } from '../firebase/teamApi.js';
+import { createMember, deleteMember, listActivity, listTeam, resetMemberPassword, updateMember } from '../firebase/teamApi.js';
 import { BUSINESS_TYPES, TIERS } from '../../shared/tiers.js';
 import { MAX_TEAM, MODULES } from '../../shared/teamAccess.js';
+import { GROUPS } from '../lib/activity.js';
 import Upgrade from '../features/billing/Upgrade.jsx';
 import { PASSWORD_RULES, brnOk, strongPassword } from './Authentication.jsx';
 import { Alert, Chip, Field, btn, inputCls } from '../components/ui.jsx';
@@ -15,7 +17,6 @@ import { Alert, Chip, Field, btn, inputCls } from '../components/ui.jsx';
 const LABELS = { fullName: 'Owner', businessName: 'Business', phone: 'Phone', address: 'Address', district: 'District', tin: 'URA TIN', brn: 'BRN / ERN (URSB)' };
 const card = 'rounded-3xl bg-white p-5 shadow-premium';
 const when = (d) => (d ? d.toLocaleString('en-UG', { dateStyle: 'medium', timeStyle: 'short' }) : '—');
-const logTime = (l) => l.createdAt?.toDate?.() || (l.at ? new Date(l.at) : null);
 
 /* ───────────── Password (owners and team accounts) ───────────── */
 function PasswordCard({ staff }) {
@@ -77,14 +78,19 @@ function ProfileSection({ user, profile, biz, pro }) {
     setBusy(false);
   };
 
+  // Profile details + the full Terms & Privacy Policy, ending with when this account accepted them.
   const exportProfile = () => {
     const exp = biz.owner?.planExpiresAt?.toDate?.();
-    printPdf({ title: `${profile.businessName || 'Account'} profile`, subtitle: 'Account details', details: true, headers: ['Detail', 'Value'], rows: [
-      ...Object.entries(LABELS).map(([k, l]) => [l, profile[k]]),
-      ['Email', profile.email], ['Business type', BUSINESS_TYPES[profile.businessType]?.label],
-      ['Plan', pro ? `Pro · ${TIERS[biz.owner.tier]?.label || 'Pro'}` : 'Free'],
-      ...(pro && exp ? [['Active until', exp.toLocaleDateString('en-UG', { dateStyle: 'long' })]] : []),
-    ] });
+    printProfileWithTerms({
+      title: `${profile.businessName || 'Account'} profile`, subtitle: 'Account details',
+      rows: [
+        ...Object.entries(LABELS).map(([k, l]) => [l, profile[k]]),
+        ['Email', profile.email], ['Business type', BUSINESS_TYPES[profile.businessType]?.label],
+        ['Plan', pro ? `Pro · ${TIERS[biz.owner.tier]?.label || 'Pro'}` : 'Free'],
+        ...(pro && exp ? [['Active until', exp.toLocaleDateString('en-UG', { dateStyle: 'long' })]] : []),
+      ],
+      acceptedAt: profile.termsAcceptedAt, acceptedVersion: profile.termsVersion,
+    });
   };
 
   return (
@@ -198,32 +204,34 @@ function TeamCard({ ownerUid }) {
     </div>);
 }
 
-/* ───────────── Pro: audit log ───────────── */
+/* ───────────── Pro: audit log (team events + sales, stock and books activity) ───────────── */
 function AuditCard({ ownerUid, businessName }) {
-  const [logs, setLogs] = useState(null); const [team, setTeam] = useState([]); const [who, setWho] = useState(''); const [err, setErr] = useState('');
+  const [logs, setLogs] = useState(null); const [team, setTeam] = useState([]); const [failed, setFailed] = useState([]);
+  const [who, setWho] = useState(''); const [group, setGroup] = useState('all');
   const load = useCallback(async () => {
-    setErr('');
-    try { const [l, t] = await Promise.all([listAuditLogs(ownerUid), listTeam(ownerUid)]); setLogs(l); setTeam(t); }
-    catch { setLogs([]); setErr('Could not load the audit log. If this is the first time, create the Firestore index it asks for in the browser console.'); }
+    setFailed([]);
+    try { const [a, t] = await Promise.all([listActivity(ownerUid), listTeam(ownerUid)]); setLogs(a.items); setFailed(a.failed); setTeam(t); }
+    catch { setLogs([]); setFailed(['all']); }
   }, [ownerUid]);
   useEffect(() => { load(); }, [load]);
 
-  const name = (l) => l.actorName || (l.actor === ownerUid ? 'You (owner)' : team.find((m) => m.uid === l.actor)?.fullName) || (l.actor ? `Removed user ${String(l.actor).slice(0, 6)}` : '—');
-  const text = (v) => (v == null ? '' : typeof v === 'string' ? v : JSON.stringify(v));
-  const shown = (logs || []).filter((l) => !who || l.actor === who);
-  const rows = () => shown.map((l) => [when(logTime(l)), name(l), text(l.action || l.type), text(l.details || l.message || l.summary)]);
+  const name = (l) => l.actorName || (l.actor === ownerUid ? 'You (owner)' : team.find((m) => m.uid === l.actor)?.fullName) || (l.actor ? `Removed user ${String(l.actor).slice(0, 6)}` : 'Not recorded');
+  const shown = (logs || []).filter((l) => (!who || l.actor === who) && (group === 'all' || l.group === group));
+  const rows = shown.map((l) => [when(l.time), name(l), l.action, l.details]);
 
   return (
     <div className={`space-y-4 ${card}`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div><h2 className="text-lg font-black">Audit log</h2><p className="text-xs text-gray-500">Latest 150 actions by you and your team</p></div>
-        <div className="flex gap-2">
+        <div><h2 className="text-lg font-black">Audit log</h2><p className="text-xs text-gray-500">Latest activity by you and your team: sales, stock, books and team changes</p></div>
+        <div className="flex flex-wrap gap-2">
+          <select aria-label="Filter by type" className={`${inputCls} !w-auto`} value={group} onChange={(e) => setGroup(e.target.value)}>
+            {Object.entries(GROUPS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
           <select aria-label="Filter by person" className={`${inputCls} !w-auto`} value={who} onChange={(e) => setWho(e.target.value)}>
             <option value="">Everyone</option><option value={ownerUid}>You (owner)</option>{team.map((m) => <option key={m.uid} value={m.uid}>{m.fullName}</option>)}</select>
-          <button className={`${btn.outline} inline-flex items-center gap-1.5`} disabled={!shown.length} onClick={() => printPdf({ title: `${businessName} audit log`, subtitle: who ? `Filtered: ${name({ actor: who })}` : 'All users', headers: ['Time', 'User', 'Action', 'Details'], rows: rows() })}><Download size={14} aria-hidden="true" />PDF</button>
+          <button className={`${btn.outline} inline-flex items-center gap-1.5`} disabled={!shown.length} onClick={() => printPdf({ title: `${businessName} audit log`, subtitle: `${GROUPS[group]} · ${who ? name({ actor: who }) : 'all users'}`, headers: ['Time', 'User', 'Action', 'Details'], rows })}><Download size={14} aria-hidden="true" />PDF</button>
         </div>
       </div>
-      <Alert>{err}</Alert>
+      <Alert>{failed.length ? `Some activity could not load (${failed.join(', ')}). Create the Firestore indexes: run "firebase deploy --only firestore:indexes", or open the link in the browser console.` : ''}</Alert>
       {logs === null ? <p className="text-sm text-gray-500">Loading…</p>
         : shown.length === 0 ? <p className="rounded-2xl bg-gray-50 p-4 text-sm text-gray-600">Nothing recorded yet.</p>
         : (
@@ -231,7 +239,7 @@ function AuditCard({ ownerUid, businessName }) {
             <table className="w-full text-left text-sm">
               <thead className="text-xs text-gray-500"><tr><th className="py-2 pr-3 font-bold">Time</th><th className="pr-3 font-bold">User</th><th className="pr-3 font-bold">Action</th><th className="font-bold">Details</th></tr></thead>
               <tbody className="divide-y divide-gray-100">
-                {(() => { const all = rows(); return shown.map((l, i) => { const [t, u, a, d] = all[i]; return <tr key={l.id}><td className="whitespace-nowrap py-2 pr-3 text-xs text-gray-500">{t}</td><td className="pr-3 font-bold">{u}</td><td className="pr-3">{a}</td><td className="break-words text-gray-600">{d}</td></tr>; }); })()}
+                {shown.map((l, i) => <tr key={l.id}><td className="whitespace-nowrap py-2 pr-3 text-xs text-gray-500">{rows[i][0]}</td><td className="pr-3 font-bold">{rows[i][1]}</td><td className="pr-3">{l.action}</td><td className="break-words text-gray-600">{l.details}</td></tr>)}
               </tbody>
             </table>
           </div>)}
@@ -261,6 +269,44 @@ function ProTeaser() {
 
 const TABS = [['profile', 'Profile', UserRound], ['team', 'Team', Users], ['audit', 'Audit log', ScrollText], ['security', 'Security', ShieldCheck]];
 
+function FreeHeader({ profile, onSeePro }) {
+  return (
+    <div className="rounded-3xl bg-gradient-to-br from-gray-800 to-gray-700 p-5 text-white shadow-premium">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-sm font-bold text-gray-300">Free plan</p>
+          <h1 className="mt-1 break-words text-2xl font-black">{profile.businessName}</h1>
+          <p className="text-sm text-gray-300">{profile.fullName}</p>
+          {profile.brn && <p className="mt-1 text-xs text-gray-400">BRN/ERN {profile.brn}</p>}
+        </div>
+        <button type="button" onClick={onSeePro} className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-gradient-to-r from-[#FF9800] to-[#FF6B2B] px-4 py-2 text-xs font-black text-white shadow-orange transition hover:brightness-105 active:scale-95"><Crown size={14} aria-hidden="true" />Go Pro</button>
+      </div>
+    </div>);
+}
+
+function TabBar({ tab, setTab, locked = [] }) {
+  return (
+    <div role="tablist" className="grid grid-cols-4 rounded-2xl bg-gray-100 p-1">
+      {TABS.map(([k, l, Icon]) => (
+        <button key={k} role="tab" aria-selected={tab === k} type="button" onClick={() => setTab(k)} className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-black sm:text-sm ${tab === k ? 'bg-white shadow' : 'text-gray-500'}`}>
+          {locked.includes(k) ? <Lock size={12} aria-hidden="true" /> : <Icon size={14} aria-hidden="true" />}<span>{l}</span></button>))}
+    </div>);
+}
+
+// Team and Audit log are visible on Free but locked: shows what Pro adds, then the upgrade card.
+function LockedPanel({ title, text, biz, email }) {
+  return (
+    <>
+      <div className={`space-y-2 ${card} text-center`}>
+        <span className="mx-auto grid h-12 w-12 place-items-center rounded-full bg-orange-100 text-radi-orange"><Lock size={22} aria-hidden="true" /></span>
+        <h2 className="text-lg font-black">{title}</h2>
+        <p className="mx-auto max-w-md text-sm text-gray-600">{text}</p>
+      </div>
+      <ProTeaser />
+      <Upgrade biz={biz} email={email} />
+    </>);
+}
+
 export default function AccountProfile() {
   const { user, profile, isStaff, loading } = useAuth(); const biz = useBusiness(); const [tab, setTab] = useState('profile');
 
@@ -282,21 +328,18 @@ export default function AccountProfile() {
 
   if (!pro) return (
     <div className="mx-auto max-w-2xl space-y-4 p-4">
-      <ProfileSection user={user} profile={profile} biz={biz} pro={false} />
-      <Upgrade biz={biz} email={profile.email} />
-      <ProTeaser />
-      <EfrisCard biz={biz} />
-      <PasswordCard />
+      <FreeHeader profile={profile} onSeePro={() => setTab('team')} />
+      <TabBar tab={tab} setTab={setTab} locked={['team', 'audit']} />
+      {tab === 'profile' && <><ProfileSection user={user} profile={profile} biz={biz} pro={false} /><EfrisCard biz={biz} /><Upgrade biz={biz} email={profile.email} /></>}
+      {tab === 'team' && <LockedPanel title="Team accounts are a Pro feature" text={`Give your cashiers, storekeepers and accountants their own logins with POS, Inventory or Books access. Pro allows up to ${MAX_TEAM} people.`} biz={biz} email={profile.email} />}
+      {tab === 'audit' && <LockedPanel title="The audit log is a Pro feature" text="See who did what in your business, with time and details, and export it to PDF." biz={biz} email={profile.email} />}
+      {tab === 'security' && <PasswordCard />}
     </div>);
 
   return (
     <div className="mx-auto max-w-3xl space-y-4 p-4">
       <ProHeader profile={profile} biz={biz} />
-      <div role="tablist" className="grid grid-cols-4 rounded-2xl bg-gray-100 p-1">
-        {TABS.map(([k, l, Icon]) => (
-          <button key={k} role="tab" aria-selected={tab === k} type="button" onClick={() => setTab(k)} className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-black sm:text-sm ${tab === k ? 'bg-white shadow' : 'text-gray-500'}`}>
-            <Icon size={14} aria-hidden="true" /><span>{l}</span></button>))}
-      </div>
+      <TabBar tab={tab} setTab={setTab} />
       {tab === 'profile' && <><ProfileSection user={user} profile={profile} biz={biz} pro /><EfrisCard biz={biz} /><Upgrade biz={biz} email={profile.email} /></>}
       {tab === 'team' && <TeamCard ownerUid={user.uid} />}
       {tab === 'audit' && <AuditCard ownerUid={user.uid} businessName={profile.businessName || 'Business'} />}

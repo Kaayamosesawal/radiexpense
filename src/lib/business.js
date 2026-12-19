@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { getAuth, onAuthStateChanged } from 'firebase/auth';
 import { getFirestore, doc, onSnapshot } from 'firebase/firestore';
-import { can, isProActive, limitsFor } from '../../shared/tiers.js';
+import { can, isProActive, limitsFor, roleOfLink } from '../../shared/tiers.js';
 
 export const API = import.meta.env.VITE_API_URL || 'http://localhost:4000';
 
@@ -28,7 +28,7 @@ export function useBusiness() {
       if (!u) return setS({ loading: false });
       let link = null, ownerDoc = null, error = '', ownerUnsub = null;
       const push = () => setS({
-        loading: false, error, uid: u.uid, ownerUid: link?.ownerUid || u.uid, role: String(link?.role || 'owner').toLowerCase(),
+        loading: false, error, uid: u.uid, ownerUid: link?.ownerUid || u.uid, role: roleOfLink(link),            // 'owner', or the team member's access areas / role: never defaults a team member to owner
         owner: ownerDoc || {}, isPro: isProActive(ownerDoc), limits: limitsFor(ownerDoc),
       });
       const watchOwner = (ownerUid) => {
