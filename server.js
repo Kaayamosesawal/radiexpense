@@ -12,7 +12,7 @@ import { startEfrisWorker } from './server/efris.js';
 import { registerAdminRoutes } from './server/admin.js';
 import { securityHeaders, rateLimit } from './server/security.js';
 import { TIERS, limitsFor, isProActive } from './shared/tiers.js';
-import { MAX_TEAM, MODULES, validRoles } from './shared/team.js';
+import { MAX_TEAM, MODULES, validRoles } from './shared/teamAccess.js';
 
 // ─── Validate required environment variables on startup ───────────────────
 // FIREBASE_PROJECT_ID / FIREBASE_CLIENT_EMAIL / FIREBASE_PRIVATE_KEY come from
