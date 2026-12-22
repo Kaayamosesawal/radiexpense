@@ -196,7 +196,7 @@ export function printReceipt(r, shop, payment) {
     addLines(add, r);
     add('TOTAL', money(r.total), `${rule};font-weight:bold`);
     add('VAT included', money(r.vat));
-    if (r.tenders.length > 1) r.tenders.forEach((x) => add(METHODS[x.method] || x.method, money(x.amount)));
+    if (r.tenders.length > 1) r.tenders.forEach((x) => add(`${x.payer ? `${x.payer}, ` : ''}${METHODS[x.method] || x.method}`, money(x.amount)));
     else add('Paid by', r.method);
     add('Amount received', money(r.received));
     add('Change', money(r.change), 'font-weight:bold');

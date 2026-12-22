@@ -10,6 +10,8 @@ import { can } from '../shared/tiers.js';
 const Authentication = lazy(() => import('./pages/Authentication.jsx'));
 const Dashboard = lazy(() => import('./pages/Dashboard.jsx'));
 const PosPage = lazy(() => import('./pages/PosPage.jsx'));
+const BookingsPage = lazy(() => import('./pages/BookingsPage.jsx'));
+const ShiftsPage = lazy(() => import('./pages/ShiftsPage.jsx'));
 const InventoryPage = lazy(() => import('./pages/InventoryPage.jsx'));
 const LedgerPage = lazy(() => import('./pages/LedgerPage.jsx'));
 const AccountProfile = lazy(() => import('./pages/AccountProfile.jsx'));
@@ -18,6 +20,8 @@ const Admin = lazy(() => import('./pages/Admin.jsx'));
 const NAV = [
   { to: '/', label: 'Home', icon: '🏠', end: true },
   { to: '/pos', label: 'POS', icon: '🛒', perm: 'sell' },
+  { to: '/bookings', label: 'Bookings', icon: '📅', perm: 'sell' },
+  { to: '/shifts', label: 'Shifts', icon: '🧾', perm: 'close_shift' },
   { to: '/inventory', label: 'Stock', icon: '📦', perm: 'manage_inventory' },
   { to: '/ledger', label: 'Books', icon: '📒', perm: 'view_reports' },
   { to: '/profile', label: 'Profile', icon: '👤', owner: true },
@@ -55,6 +59,8 @@ export default function App() {
         <Route element={<RequireAuth><Shell /></RequireAuth>}>
           <Route index element={<Dashboard />} />
           <Route path="pos" element={<RequireAuth perm="sell"><PosPage /></RequireAuth>} />
+          <Route path="bookings" element={<RequireAuth perm="sell"><BookingsPage /></RequireAuth>} />
+          <Route path="shifts" element={<RequireAuth perm="close_shift"><ShiftsPage /></RequireAuth>} />
           <Route path="inventory" element={<RequireAuth perm="manage_inventory"><InventoryPage /></RequireAuth>} />
           <Route path="ledger" element={<RequireAuth perm="view_reports"><LedgerPage /></RequireAuth>} />
           <Route path="profile" element={<AccountProfile />} />

@@ -9,6 +9,8 @@ import CustomerPicker from './CustomerPicker.jsx';
 import Calculator from './Calculator.jsx';
 import useHardwareScanner from './useHardwareScanner.js';
 import SalesHistory from './SalesHistory.jsx';
+import GuestSplit from './GuestSplit.jsx';
+import { guestTotals } from './guestSplit.js';
 import { toReceipt, printReceipt, printInvoice, whatsappLink, printQuote, METHODS } from './receipt.js';
 
 // ── Offline-first sync queue ────────────────────────────────────────────────
@@ -60,12 +62,14 @@ export default function POS({ biz, branchId = 'main' }) {
   const FKEY = `radi.favs.${biz.ownerUid}`, HKEY = `radi.heldCarts.${biz.ownerUid}.${branchId}`;
   const [favs, setFavs] = useState(() => load(FKEY)); const [held, setHeld] = useState(() => load(HKEY)); const [tab, setTab] = useState('★');
   const [split, setSplit] = useState(null); const [calc, setCalc] = useState(false);
+  const [guests, setGuests] = useState(null);
+  useEffect(() => { if (!cart.length) setGuests(null); }, [cart.length]);
   const toggleFav = (id) => { const next = favs.includes(id) ? favs.filter((x) => x !== id) : [...favs, id]; localStorage.setItem(FKEY, JSON.stringify(next)); setFavs(next); };
   const saveHeld = (list) => { localStorage.setItem(HKEY, JSON.stringify(list)); setHeld(list); };
   const hold = () => {
     if (!cart.length) return;
     saveHeld([...held, { id: crypto.randomUUID(), at: Date.now(), cart, billDisc, reason, customer }]);
-    setCart([]); setReceived(''); setTerms('now'); setCustomer(null); setSplit(null);
+    setCart([]); setReceived(''); setTerms('now'); setCustomer(null); setSplit(null); setGuests(null);
   };
   const recall = (h) => {
     if (cart.length) return;
@@ -145,8 +149,11 @@ export default function POS({ biz, branchId = 'main' }) {
   });
 
   const credit = terms !== 'now';
-  const splitting = terms === 'now' && split !== null;
-  const splitSum = (split || []).reduce((s, x) => s + Number(x.amount || 0), 0);
+  const byGuest = terms === 'now' && guests !== null;
+  const owes = byGuest ? guestTotals(priced.rows.map((r) => ({ key: r.l.key, gross: r.gross })), guests.n, guests.shares) : [];
+  const parts = byGuest ? owes.map((amount, i) => ({ method: guests.methods[i] || 'cash', amount, payer: `Guest ${i + 1}` })) : split;
+  const splitting = terms === 'now' && parts !== null;
+  const splitSum = (parts || []).reduce((s, x) => s + Number(x.amount || 0), 0);
   const cashNow = terms === 'now' && !splitting && method === 'cash';
   // paid = what the customer hands over today; applied = the part of it that settles this sale
   const paid = terms === 'later' ? 0 : terms === 'part' || cashNow ? Number(received) : total;
@@ -174,7 +181,7 @@ export default function POS({ biz, branchId = 'main' }) {
     const parts = products.find((p) => p.id === l.productId)?.components;
     (parts?.length ? parts : [{ productId: l.productId, qty: 1 }]).forEach((c) => onHand.set(c.productId, (onHand.get(c.productId) || 0) - c.qty * l.qty));
   }));
-  const left = (p) => p.components?.length ? '' : `${formatStock(p, onHand.get(p.id) || 0)} left`;
+  const left = (p) => p.isService ? 'Service' : p.components?.length ? '' : `${formatStock(p, onHand.get(p.id) || 0)} left`;
 
   const onCode = (code) => {
     const p = products.find((x) => x.barcode === code || x.sku === code);
@@ -198,7 +205,7 @@ export default function POS({ biz, branchId = 'main' }) {
       subtotal: priced.subtotal, discount: discountTotal, ...(discountTotal > 0 && { discountReason: reason }),
       lines: priced.rows.map((r) => ({ productId: r.l.id, qty: r.pr.baseQty, unit: r.pr.unit, unitQty: r.l.qty, factor: r.pr.factor, unitPrice: r.pr.unitPrice, discount: r.discount, gross: r.gross })),
       // nothing paid today = no tender; a part payment is one tender for the amount paid
-      tenders: splitting ? split.filter((x) => Number(x.amount) > 0).map((x) => ({ method: x.method, amount: Number(x.amount), received: Number(x.amount), soldAt }))
+      tenders: splitting ? parts.filter((x) => Number(x.amount) > 0).map((x) => ({ method: x.method, amount: Number(x.amount), received: Number(x.amount), soldAt, ...(x.payer && { payer: x.payer }) }))
         : applied > 0 ? [{ method, amount: applied, received: paid, soldAt }] : [],
       // kept with the queued sale so a receipt can be printed while offline
       receipt: priced.rows.map((r) => ({ name: r.l.name, qty: r.pr.baseQty, unitQty: r.l.qty, unit: r.pr.unit, unitPrice: r.pr.unitPrice, discount: r.discount, gross: r.gross, taxCategory: r.l.taxCategory })),
@@ -207,11 +214,11 @@ export default function POS({ biz, branchId = 'main' }) {
     setFailed('');
     saveQ([...loadQ(), sale]); setPending(loadQ().length);
     setCart([]); setMsg(credit ? 'Invoice recorded ✓' : 'Sale recorded ✓');           // never wait on the network (or URA) at the counter
-    setSplit(null); setTerms('now'); setCustomer(null); setDue(dayPlus(7)); setReason(DISCOUNT_REASONS[0]);
+    setSplit(null); setGuests(null); setTerms('now'); setCustomer(null); setDue(dayPlus(7)); setReason(DISCOUNT_REASONS[0]);
     flush(); setTimeout(() => setMsg(''), 2500);
   }
 
-  const chooseTerms = (v) => { setTerms(v); setReceived(''); setSplit(null); };
+  const chooseTerms = (v) => { setTerms(v); setReceived(''); setSplit(null); setGuests(null); };
   const chip = 'rounded-xl border border-white/30 p-2 text-xs font-bold';
 
   if (!biz.can('sell')) return <p className="p-6 font-bold">Your role can’t make sales.</p>;
@@ -245,7 +252,7 @@ export default function POS({ biz, branchId = 'main' }) {
         </div>
         {calc && <Calculator onUse={setReceived} />}
         <ul className="my-3 space-y-2">{priced.rows.map((r) => {
-          const l = r.l; const short = !l.components?.length && r.pr.baseQty > (onHand.get(l.id) || 0);
+          const l = r.l; const short = !l.isService && !l.components?.length && r.pr.baseQty > (onHand.get(l.id) || 0);
           return (
           <li key={l.key} className="space-y-1 text-sm">
             <div className="flex justify-between gap-2"><span>{l.name} <span className="text-xs opacity-60">{left(l)}</span></span><span>UGX {r.gross.toLocaleString()}</span></div>
@@ -287,8 +294,11 @@ export default function POS({ biz, branchId = 'main' }) {
             </label>
           </div>)}
         {terms === 'now' && cart.length > 0 && (
+          <label className="mb-2 flex items-center gap-2 text-sm"><input type="checkbox" checked={byGuest} onChange={(e) => { setSplit(null); setGuests(e.target.checked ? { n: 2, shares: {}, methods: {} } : null); }} />Split bill by guest or item</label>)}
+        {byGuest && cart.length > 0 && <GuestSplit rows={priced.rows} totals={owes} value={guests} onChange={setGuests} />}
+        {terms === 'now' && !byGuest && cart.length > 0 && (
           <label className="mb-2 flex items-center gap-2 text-sm"><input type="checkbox" checked={splitting} onChange={(e) => setSplit(e.target.checked ? [{ method: 'cash', amount: '' }, { method: 'mtn_momo', amount: '' }] : null)} />Split payment</label>)}
-        {splitting && (
+        {splitting && !byGuest && (
           <div className="mb-3 space-y-2">
             {split.map((x, i) => {
               const set = (patch) => setSplit(split.map((y, j) => (j === i ? { ...y, ...patch } : y)));
@@ -343,6 +353,6 @@ export default function POS({ biz, branchId = 'main' }) {
         {msg && <p className="mt-2 text-center text-sm font-bold text-radi-orange">{msg}</p>}
       </aside>
     </div>
-    <SalesHistory uid={biz.ownerUid} shop={shop} queued={loadQ()} onPay={queuePayment} />
+    <SalesHistory branchId={biz.role === 'owner' ? null : branchId} uid={biz.ownerUid} shop={shop} queued={loadQ()} onPay={queuePayment} />
     </>);
 }
