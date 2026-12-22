@@ -23,7 +23,7 @@ export async function recordExpense(biz, f) {
   if (vat > 0 && !String(f.efrisInvoiceNo || '').trim()) throw err(400, 'Input VAT can only be claimed with the supplier’s EFRIS invoice number.');
   const category = B.EXPENSE_CATEGORIES.includes(f.category) ? f.category : 'Other', at = open(biz, dateMs(f.date)), e = ref('expenses'), w = writeBatch(db);
   const je = B.expenseJournal({ uid, expId: e.id, amount, vat, category, method: f.method, actor: actor(biz) });
-  w.set(e, { uid, date: at, amount, vat, category, note: String(f.note || '').trim().slice(0, 200), supplier: String(f.supplier || '').trim().slice(0, 80), method: f.method || 'cash',
+  w.set(e, { uid, branchId: biz.branchId || 'main', date: at, amount, vat, category, note: String(f.note || '').trim().slice(0, 200), supplier: String(f.supplier || '').trim().slice(0, 80), method: f.method || 'cash',
     efrisInvoiceNo: String(f.efrisInvoiceNo || '').trim().slice(0, 40), journalId: je.id, createdBy: biz.uid, createdAt: Date.now() });
   post(w, je, at); await w.commit(); return { id: e.id };
 }

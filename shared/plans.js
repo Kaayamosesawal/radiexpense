@@ -2,8 +2,8 @@
 export const PLANS = {
   free:     { label: 'Free',     staff: 0,  branches: 1, features: [] },
   silver:   { label: 'Silver',   staff: 3,  branches: 1, features: ['team', 'accounting'] },
-  gold:     { label: 'Gold',     staff: 7,  branches: 1, features: ['team', 'accounting', 'efris'] },
-  platinum: { label: 'Platinum', staff: 11, branches: 3, features: ['team', 'accounting', 'efris', 'multibranch'] },
+  gold:     { label: 'Gold',     staff: 7,  branches: 2, features: ['team', 'accounting', 'efris', 'multibranch'] },
+  platinum: { label: 'Platinum', staff: 11, branches: 4, features: ['team', 'accounting', 'efris', 'multibranch'] },
 };
 // `biz.isPro` = a paid plan that has not expired. A paid account with no known tier gets the lowest paid one.
 export const planOf = (biz) => (!biz.isPro ? 'free' : PLANS[biz.owner?.tier] ? biz.owner.tier : 'silver');

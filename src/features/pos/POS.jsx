@@ -38,7 +38,7 @@ const matches = (p, s) => {
   return s.length > 2 && i === s.length;
 };
 
-export default function POS({ biz, branchId = 'main' }) {
+export default function POS({ biz, branchId = biz.branchId || 'main' }) {
   const [products, setProducts] = useState([]); const [q, setQ] = useState('');
   const [cart, setCart] = useState([]); const [method, setMethod] = useState('cash');
   const [pending, setPending] = useState(loadQ().length); const [msg, setMsg] = useState(''); const [failed, setFailed] = useState('');

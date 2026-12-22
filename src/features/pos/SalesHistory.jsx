@@ -9,7 +9,7 @@ const day = (ms) => new Date(ms).toLocaleDateString('en-CA'); // YYYY-MM-DD, loc
 const cell = (v) => `"${String(v).replace(/^([=+\-@])/, "'$1").replace(/"/g, '""')}"`;
 const STATUS = { paid: 'Paid', part: 'Part paid', unpaid: 'Unpaid' };
 
-export default function SalesHistory({ uid, shop, queued, onPay }) {
+export default function SalesHistory({ uid, shop, queued, onPay, branchId = null }) {
   const [sales, setSales] = useState([]); const [pays, setPays] = useState([]); const [error, setError] = useState('');
   const [roll, setRoll] = useState(getWidth);
   const [from, setFrom] = useState(day(Date.now())); const [to, setTo] = useState(day(Date.now()));
@@ -35,7 +35,8 @@ export default function SalesHistory({ uid, shop, queued, onPay }) {
   const rows = [
     ...sales.map((s) => ({ id: s.id, sale: s })),
     ...queued.filter((s) => !s.type && s.receipt && !done.has(s.saleId)).map((s) => ({ id: s.saleId, sale: { ...s, lines: s.receipt }, waiting: true })),
-  ].map(({ id, sale, waiting }) => ({ ...toReceipt(id, sale, bySale.get(id) || []), waiting }))
+  ].filter(({ sale }) => !branchId || (sale.branchId || 'main') === branchId)
+    .map(({ id, sale, waiting }) => ({ ...toReceipt(id, sale, bySale.get(id) || []), waiting }))
     // "Owing" ignores the date range: an unpaid invoice matters however old it is
     .filter((r) => show === 'owing' ? r.balance > 0 : day(r.date) >= from && day(r.date) <= to && (show !== 'paid' || r.balance === 0))
     .sort((a, b) => b.date - a.date);

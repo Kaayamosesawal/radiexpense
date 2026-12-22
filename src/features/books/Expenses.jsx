@@ -9,7 +9,8 @@ import { Card, Empty, fmt, f, today, ugx } from './booksUi.jsx';
 const BLANK = { date: today(), category: 'Rent', amount: '', method: 'cash', supplier: '', note: '', vat: '', efrisInvoiceNo: '' };
 
 export default function Expenses({ biz, books, range }) {
-  const exps = useExpenses(biz, range); const [form, setForm] = useState(BLANK); const [busy, setBusy] = useState(false);
+  const all = useExpenses(biz, range);
+  const exps = biz.role === 'owner' ? all : { ...all, items: all.items.filter((e) => (e.branchId || 'main') === biz.branchId) }; const [form, setForm] = useState(BLANK); const [busy, setBusy] = useState(false);
   const [note, setNote] = useState({ kind: 'success', text: '' }); const [pay, setPay] = useState({ amount: '', method: 'cash' });
   const owed = books.bs.liabilities.find((r) => r.code === '2000')?.amount || 0;
   const total = exps.items.reduce((s, e) => s + e.amount, 0);
@@ -46,7 +47,7 @@ export default function Expenses({ biz, books, range }) {
         {!exps.items.length && <Empty>{exps.loading ? 'Loading…' : 'No expenses in this period.'}</Empty>}
         {exps.items.map((e) => (
           <div key={e.id} className="flex flex-wrap items-center justify-between gap-2 border-t py-2 text-sm">
-            <span><b>{e.category}</b> <span className="text-xs text-gray-500">{fmt(e.date)}{(e.supplier || e.note) && ` · ${[e.supplier, e.note].filter(Boolean).join(' · ')}`}</span></span>
+            <span><b>{e.category}</b> {biz.branches?.length > 0 && <span className="text-xs">{biz.branches.find((b) => b.id === e.branchId)?.name || 'Head office'} </span>}<span className="text-xs text-gray-500">{fmt(e.date)}{(e.supplier || e.note) && ` · ${[e.supplier, e.note].filter(Boolean).join(' · ')}`}</span></span>
             <span className="flex items-center gap-2">{e.efrisInvoiceNo ? <Chip tone="green">EFRIS ✓</Chip> : <Chip tone="amber">No EFRIS invoice</Chip>}<b>{f(e.amount)}</b></span>
           </div>))}
       </Card>

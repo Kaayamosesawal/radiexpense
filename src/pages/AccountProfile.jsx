@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Crown, Download, KeyRound, Lock, LogOut, Pencil, ScrollText, ShieldCheck, Trash2, UserPlus, UserRound, Users } from 'lucide-react';
+import { Crown, Download, KeyRound, Lock, LogOut, MapPin, Pencil, ScrollText, ShieldCheck, Trash2, UserPlus, UserRound, Users } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth.jsx';
 import { useBusiness } from '../lib/business.js';
 import { printPdf } from '../lib/pdf.js';
@@ -11,6 +11,7 @@ import { BUSINESS_TYPES, SECTORS, TIERS, sectorOf, typesIn } from '../../shared/
 import { MODULES } from '../../shared/teamAccess.js';
 import { GROUPS } from '../lib/activity.js';
 import { PLANS, hasFeature, planOf } from '../../shared/plans.js';
+import Branches from '../features/branches/Branches.jsx';
 import Upgrade from '../features/billing/Upgrade.jsx';
 import { PASSWORD_RULES, brnOk, strongPassword } from './Authentication.jsx';
 import { Alert, Chip, Field, btn, inputCls } from '../components/ui.jsx';
@@ -269,7 +270,7 @@ function ProTeaser() {
     </div>);
 }
 
-const TABS = [['profile', 'Profile', UserRound], ['team', 'Team', Users], ['audit', 'Audit log', ScrollText], ['security', 'Security', ShieldCheck]];
+const TABS = [['profile', 'Profile', UserRound], ['team', 'Team', Users], ['branches', 'Locations', MapPin], ['audit', 'Audit log', ScrollText], ['security', 'Security', ShieldCheck]];
 
 function FreeHeader({ profile, onSeePro }) {
   return (
@@ -288,7 +289,7 @@ function FreeHeader({ profile, onSeePro }) {
 
 function TabBar({ tab, setTab, locked = [] }) {
   return (
-    <div role="tablist" className="grid grid-cols-4 rounded-2xl bg-gray-100 p-1">
+    <div role="tablist" className="grid grid-cols-5 rounded-2xl bg-gray-100 p-1">
       {TABS.map(([k, l, Icon]) => (
         <button key={k} role="tab" aria-selected={tab === k} type="button" onClick={() => setTab(k)} className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-black sm:text-sm ${tab === k ? 'bg-white shadow' : 'text-gray-500'}`}>
           {locked.includes(k) ? <Lock size={12} aria-hidden="true" /> : <Icon size={14} aria-hidden="true" />}<span>{l}</span></button>))}
@@ -334,6 +335,7 @@ export default function AccountProfile() {
       <TabBar tab={tab} setTab={setTab} locked={['team', 'audit']} />
       {tab === 'profile' && <><ProfileSection user={user} profile={profile} biz={biz} pro={false} /><EfrisCard biz={biz} /><Upgrade biz={biz} email={profile.email} /></>}
       {tab === 'team' && <LockedPanel title="Team accounts are a Pro feature" text={`Give your cashiers, storekeepers and accountants their own logins with POS, Inventory or Books access. Pro allows up to ${PLANS.platinum.staff} people.`} biz={biz} email={profile.email} />}
+      {tab === 'branches' && <Branches biz={biz} />}
       {tab === 'audit' && <LockedPanel title="The audit log is a Pro feature" text="See who did what in your business, with time and details, and export it to PDF." biz={biz} email={profile.email} />}
       {tab === 'security' && <PasswordCard />}
     </div>);
@@ -344,6 +346,7 @@ export default function AccountProfile() {
       <TabBar tab={tab} setTab={setTab} />
       {tab === 'profile' && <><ProfileSection user={user} profile={profile} biz={biz} pro /><EfrisCard biz={biz} /><Upgrade biz={biz} email={profile.email} /></>}
       {tab === 'team' && <TeamCard ownerUid={user.uid} max={PLANS[planOf(biz)].staff} />}
+      {tab === 'branches' && <Branches biz={biz} />}
       {tab === 'audit' && <AuditCard ownerUid={user.uid} businessName={profile.businessName || 'Business'} />}
       {tab === 'security' && <PasswordCard />}
     </div>);

@@ -10,7 +10,7 @@ export default function StockCount({ biz, products, stock }) {
   const [counts, setCounts] = useState({}); const [cat, setCat] = useState(''); const [busy, setBusy] = useState(false);
   const [code, setCode] = useState('');
   const [off, setOff] = useState({ id: '', qty: '', reason: REASONS[0] }); const [note, setNote] = useState({ kind: 'success', text: '' });
-  const onHand = new Map(stock.filter((s) => s.branchId === 'main').map((s) => [s.productId, s.qty]));
+  const onHand = new Map(stock.filter((s) => s.branchId === (biz.branchId || 'main')).map((s) => [s.productId, s.qty]));
   const items = products.filter((p) => !p.components?.length).sort((a, b) => a.name.localeCompare(b.name));
   const categories = [...new Set(items.map((p) => p.category).filter(Boolean))].sort();
   const diff = (p) => Math.round((Number(counts[p.id]) - (onHand.get(p.id) || 0)) * 1000) / 1000;

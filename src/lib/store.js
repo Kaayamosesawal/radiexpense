@@ -48,7 +48,7 @@ export async function saveProduct(biz, b) {
 
   if (b.id) { await updateDoc(ref('products', b.id), data); return { id: b.id, created: false }; }
 
-  const product = ref('products'), branchId = b.branchId || 'main';
+  const product = ref('products'), branchId = b.branchId || biz.branchId || 'main';
   const batch = writeBatch(db);
   if (!biz.isPro) {
     const counter = ref('counters', uid), snap = await getDoc(counter);
@@ -72,7 +72,7 @@ export async function saveProduct(biz, b) {
 }
 
 /** Excel import (Pro). Upsert key: SKU → barcode → name. */
-export async function importProducts(biz, { rows, mapping, branchId = 'main', defaultTax = 'standard' }) {
+export async function importProducts(biz, { rows, mapping, branchId = biz.branchId || 'main', defaultTax = 'standard' }) {
   need(biz, 'manage_inventory');
   if (!biz.isPro) throw err(402, 'Excel import is a Pro feature');
   if (!rows?.length) throw err(400, 'No rows to import');
@@ -142,7 +142,7 @@ export async function importProducts(biz, { rows, mapping, branchId = 'main', de
  * `tenders` is money actually received. A part-paid or unpaid sale is a CREDIT sale: it needs `credit: true`, a `customer`
  * and a `dueDate`, and the unpaid rest is booked to receivables here (the client never sends a 'credit' tender).
  */
-export async function recordSale(biz, { bookingId = null, saleId, branchId = 'main', lines, tenders, soldAt, credit = false, customer = null, dueDate = null, discountReason = '' }) {
+export async function recordSale(biz, { bookingId = null, saleId, branchId = biz.branchId || 'main', lines, tenders, soldAt, credit = false, customer = null, dueDate = null, discountReason = '' }) {
   need(biz, 'sell');
   if (!saleId || !lines?.length || !tenders) throw err(400, 'saleId, lines and tenders are required');
   if (tenders.some((t) => t.method === 'credit' || !(t.amount >= 0))) throw err(400, 'Invalid payment');
@@ -300,7 +300,7 @@ function purchaseEntry(base, total, paid) {
  * Goods received. `paid` = amount paid now (default: all of it). Anything unpaid is booked as money owed to `supplier`
  * and tracked in `purchases` until settled with payPurchase().
  */
-export async function receiveGoods(biz, { grnId, branchId = 'main', lines, supplier = '', paid, method = 'cash', dueDate = null }) {
+export async function receiveGoods(biz, { grnId, branchId = biz.branchId || 'main', lines, supplier = '', paid, method = 'cash', dueDate = null }) {
   need(biz, 'receive');
   if (!grnId || !lines?.length) throw err(400, 'grnId and lines are required');
   if (lines.some((l) => !l.productId || !(Number(l.qty) > 0) || !(Number(l.unitCost) >= 0))) throw err(400, 'Each line needs a product, a quantity above zero and a cost of zero or more');
@@ -363,7 +363,7 @@ export async function payPurchase(biz, { payId, purchaseId, amount, method = 'ca
   });
 }
 
-export async function adjustStock(biz, { adjId, branchId = 'main', productId, qtyDelta, reason, writeOff }) {
+export async function adjustStock(biz, { adjId, branchId = biz.branchId || 'main', productId, qtyDelta, reason, writeOff }) {
   need(biz, 'adjust'); if (writeOff) need(biz, 'writeoff');
   if (!adjId || !productId || !qtyDelta || !reason) throw err(400, 'adjId, productId, qtyDelta and reason are required');
   const uid = biz.ownerUid, type = writeOff ? 'WRITE_OFF' : 'ADJUSTMENT';
@@ -423,5 +423,45 @@ export async function returnSale(biz, { returnId, saleId, lines, restock = true,
     tx.set(ref('journalEntries', je.id), { ...je, createdAt: Date.now() });
     if (efrisOn(biz) && s.fiscalStatus !== 'NOT_ENABLED') { const j = efrisJob({ uid, type: 'CREDIT_NOTE', refId: returnId, payload: { saleId, lines, net, vat } }); tx.set(ref('efrisQueue', j.id), j); }
     return { duplicate: false, refund: net + vat - creditPortion, creditPortion };   // refund = money handed back
+  });
+}
+// ── Inter-branch transfers: requested → in_transit → received. Goods in transit are held on the transfer record.
+const own = (biz, id) => { if (biz.role !== 'owner' && biz.branchId !== id) throw err(403, 'Only staff at that location can do this'); };
+export async function requestTransfer(biz, { from, to, productId, name, qty }) {
+  if (from === to || !productId || !(qty > 0)) throw err(400, 'Choose two locations, an item and a quantity');
+  await runTransaction(db, async (tx) => tx.set(ref('stockTransfers'), { uid: biz.ownerUid, from, to, productId, name, qty, receivedQty: 0, status: 'requested', requestedBy: biz.uid, createdAt: Date.now() }));
+}
+export async function dispatchTransfer(biz, id) {
+  need(biz, 'adjust');
+  await runTransaction(db, async (tx) => {
+    const tRef = ref('stockTransfers', id), t = (await tx.get(tRef)).data();
+    if (t?.status !== 'requested') throw err(409, 'Already dispatched');
+    own(biz, t.from);
+    const sRef = ref('stock', sid(t.from, t.productId)), st = (await tx.get(sRef)).data();
+    if (!st || st.qty < t.qty) throw err(400, 'Not enough stock to send');
+    const { next } = deduct(st, t.qty);
+    let left = t.qty; const batches = [];
+    [...(st.batches || [])].sort((a, b) => (a.expiry || '9999').localeCompare(b.expiry || '9999')).forEach((b) => { const q = Math.min(b.qty, left); if (q > 0) { batches.push({ ...b, qty: q }); left = r3(left - q); } });
+    tx.set(sRef, { ...next, updatedAt: Date.now() });
+    tx.set(ref('stockMovements', `${id}_out`), { uid: t.uid, branchId: t.from, productId: t.productId, type: 'TRANSFER_OUT', qty: -t.qty, value: L.r0(t.qty * (st.avgCost || 0)), refId: id, createdAt: Date.now() });
+    tx.update(tRef, { status: 'in_transit', unitCost: st.avgCost || 0, batches, dispatchedBy: biz.uid, dispatchedAt: Date.now() });
+  });
+}
+export async function receiveTransfer(biz, id, qty) {
+  need(biz, 'receive');
+  await runTransaction(db, async (tx) => {
+    const tRef = ref('stockTransfers', id), t = (await tx.get(tRef)).data();
+    if (t?.status !== 'in_transit') throw err(409, 'Nothing in transit');
+    own(biz, t.to);
+    const open = r3(t.qty - t.receivedQty);
+    if (!(qty > 0 && qty <= open)) throw err(400, `Enter between 1 and ${open}`);
+    const sRef = ref('stock', sid(t.to, t.productId)), st = (await tx.get(sRef)).data() || { qty: 0, avgCost: 0, batches: [] };
+    let left = qty; const moved = [], rest = [];
+    (t.batches || []).forEach((b) => { const q = Math.min(b.qty, left); left = r3(left - q); if (q > 0) moved.push({ ...b, qty: q }); if (b.qty > q) rest.push({ ...b, qty: r3(b.qty - q) }); });
+    const total = r3(st.qty + qty), had = Math.max(st.qty, 0);
+    tx.set(sRef, { uid: t.uid, branchId: t.to, productId: t.productId, qty: total, avgCost: (had * st.avgCost + qty * t.unitCost) / (had + qty), batches: [...(st.batches || []), ...moved], updatedAt: Date.now() }, { merge: true });
+    const got = r3(t.receivedQty + qty);
+    tx.set(ref('stockMovements', `${id}_in_${got}`), { uid: t.uid, branchId: t.to, productId: t.productId, type: 'TRANSFER_IN', qty, value: L.r0(qty * t.unitCost), refId: id, createdAt: Date.now() });
+    tx.update(tRef, { receivedQty: got, batches: rest, status: got >= t.qty ? 'received' : 'in_transit', receivedBy: biz.uid, receivedAt: Date.now() });
   });
 }

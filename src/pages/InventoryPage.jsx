@@ -15,6 +15,7 @@ import UnitsEditor from '../features/inventory/UnitsEditor.jsx';
 import StockCount from '../features/inventory/StockCount.jsx';
 import { downloadShelfLabels } from '../features/inventory/labelSheet.js';
 import ItemsTable from '../features/inventory/ItemsTable.jsx';
+import { BranchPicker } from '../features/branches/Branches.jsx';
 import RestockModal from '../features/inventory/RestockModal.jsx';
 import Payables from '../features/inventory/Payables.jsx';
 import Insights from '../features/inventory/Insights.jsx';
@@ -29,7 +30,8 @@ const BLANK = { name: '', sku: '', barcode: '', category: '', unit: 'pc', price:
 export default function InventoryPage() {
   const biz = useBusiness(); const o = biz.ownerUid;
   const products = useLive(() => o && query(collection(db, 'products'), where('uid', '==', o)), [o]);
-  const stock = useLive(() => o && query(collection(db, 'stock'), where('uid', '==', o)), [o]);
+  const allStock = useLive(() => o && query(collection(db, 'stock'), where('uid', '==', o)), [o]);
+  const stock = useMemo(() => ({ ...allStock, items: allStock.items.filter((s) => (s.branchId || 'main') === biz.branchId) }), [allStock.items, allStock.loading, allStock.error, biz.branchId]);
   const [form, setForm] = useState(null); const [q, setQ] = useState(''); const [busy, setBusy] = useState(false);
   const [note, setNote] = useState({ kind: 'success', text: '' }); const [showImport, setShowImport] = useState(false);
   const [label, setLabel] = useState(null); const [scanning, setScanning] = useState(false);
@@ -85,6 +87,7 @@ export default function InventoryPage() {
 
   return (
     <div className="space-y-4 p-4">
+      <BranchPicker biz={biz} />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-xl font-black">{service ? 'Services & Supplies' : 'Inventory'} <span className="text-sm font-normal text-gray-400">{products.items.length}{biz.isPro ? '' : ` / ${biz.limits.products}`} items</span></h1>
         <div className="flex flex-wrap gap-2">
