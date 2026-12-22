@@ -3,6 +3,7 @@ import { collection, limit, orderBy, query, where } from 'firebase/firestore';
 import { db } from '../../firebase/config.js';
 import { useLive } from '../../hooks/useLive.js';
 import { chipText, monthlyEquivalent } from '../../lib/loanTerms.js';
+import { exportFinancialStatements } from '../../lib/statementsPdf.js';
 import { Alert, btn, inputCls } from '../../components/ui.jsx';
 import { SHead, SRow, f, ugx } from './booksUi.jsx';
 
@@ -87,7 +88,7 @@ const Stat = ({ label, value, note, tone }) => (
 
 export default function Statements({ biz, books, range, period }) {
   const { pl, bs, cf } = books; const o = biz.ownerUid;
-  const [lender, setLender] = useState(''); const [proposed, setProposed] = useState('');
+  const [lender, setLender] = useState(''); const [proposed, setProposed] = useState(''); const [busy, setBusy] = useState(false); const [pdfErr, setPdfErr] = useState('');
   const start = useMemo(() => { const n = new Date(); return new Date(n.getFullYear(), n.getMonth() - (MONTHS - 1), 1).getTime(); }, []);
   const journal = useLive(() => o && query(collection(db, 'journalEntries'), where('uid', '==', o), where('createdAt', '>=', start)), [o, start]);
   const loans = useLive(() => o && query(collection(db, 'loans'), where('uid', '==', o), orderBy('date', 'desc'), limit(50)), [o]);
@@ -124,6 +125,16 @@ export default function Statements({ biz, books, range, period }) {
   const spend = [...pl.opex.map((x) => ({ name: x.name, amount: x.amount })), { name: 'Loan interest & fees', amount: pl.interest }, { name: 'Write-offs & damaged returns', amount: pl.shrinkage }, { name: 'Till over/short', amount: pl.cashShort }]
     .filter((x) => x.amount > 0).sort((a, b) => b.amount - a.amount).slice(0, 8);
   const spendMax = Math.max(1, ...spend.map((x) => x.amount));
+  const downloadPdf = async () => {
+    setBusy(true); setPdfErr('');
+    try {
+      await exportFinancialStatements({
+        businessName: name, tin: biz.owner?.efris?.tin, brn: biz.owner?.brn, lender, period, when, pl, bs, cf, loans: loans.items || [], months, done, spend,
+        proposed: Number(proposed) || 0, stats: { avgSales, avgProfit, avgBefore, debtMonthly, cover, surplus, de, mixedFreq: open.some((l) => l.frequency && l.frequency !== 'monthly') },
+      });
+    } catch (e) { setPdfErr(e?.message || 'Could not create the PDF.'); } finally { setBusy(false); }
+  };
+
   const avoid = { breakInside: 'avoid' };
   const freqWord = (l) => (l.frequency === 'weekly' ? 'week' : l.frequency === 'biweekly' ? '2 weeks' : 'month');
 
@@ -137,10 +148,11 @@ export default function Statements({ biz, books, range, period }) {
           <label className="block text-sm font-bold">Monthly instalment you are applying for (UGX, optional)<input className={inputCls} type="number" min="0" value={proposed} onChange={(e) => setProposed(e.target.value)} /></label>
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          <button className={btn.primary} onClick={() => window.print()}>Print / Save as PDF</button>
-          <span className="text-xs text-gray-500">Choose “Save as PDF” in the print window. Pick the period at the top of Books first. Lenders may also ask for bank statements and tax returns.</span>
+          <button className={btn.primary} disabled={busy} onClick={downloadPdf}>{busy ? 'Preparing PDF…' : 'Download PDF'}</button>
+          <button className={btn.outline} onClick={() => window.print()}>Print</button>
+          <span className="text-xs text-gray-500">Pick the period at the top of Books first. Lenders may also ask for bank statements and tax returns.</span>
         </div>
-        <Alert>{journal.error?.message || journal.error}</Alert>
+        <Alert>{journal.error?.message || journal.error || pdfErr}</Alert>
       </div>
 
       <div id="fs-report" className="space-y-4 rounded-3xl bg-white p-4 shadow-premium">

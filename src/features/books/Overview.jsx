@@ -1,18 +1,18 @@
-import { Bar, Card, SRow, Stat, ugx } from './booksUi.jsx';
+import { Bar, Card, Stat, ugx } from './booksUi.jsx';
 
 /** Income flow: sales → cost of goods → expenses → interest → profit, plus where the money sits (cash, savings, loans, suppliers, VAT). */
 export default function Overview({ books }) {
   const { pl, bs, cf, vat, sales } = books;
   const bal = (list, code) => list.find((r) => r.code === code)?.amount || 0;
-  const flow = [['Net sales', pl.netSales, 'bg-radi-orange'], ['Cost of goods', pl.cogs, 'bg-gray-400'], ['Operating expenses', pl.opexTotal, 'bg-amber-400'], ['Loan interest', pl.interest, 'bg-red-400'], ['Net profit', pl.net, pl.net >= 0 ? 'bg-green-500' : 'bg-red-600']];
+  const flow = [['Net sales', pl.netSales, 'bg-radi-orange'], ['Cost of goods', pl.cogs, 'bg-gray-400'], ['Operating expenses', pl.opexTotal, 'bg-amber-400'], ['Loan interest', pl.interest, 'bg-red-400'], [pl.net >= 0 ? 'Net profit' : 'Net loss', pl.net, pl.net >= 0 ? 'bg-green-500' : 'bg-red-600']];
   const pending = sales.filter((s) => ['PENDING', 'FISCAL_RETRYING', 'FISCAL_FAILED'].includes(s.fiscalStatus)).length;
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <Stat tone="dark" label="Net sales" value={ugx(pl.netSales)} sub={`${sales.length} sales`} />
         <Stat label="Gross profit" value={ugx(pl.grossProfit)} sub={`${pl.grossMargin.toFixed(1)}% margin`} />
-        <Stat label="Expenses" value={ugx(pl.opexTotal + pl.shrinkage + pl.cashShort)} sub="operating + write-offs" />
-        <Stat label="Net profit" value={ugx(pl.net)} sub={`${pl.netMargin.toFixed(1)}% of sales`} />
+        <Stat label="Expenses" value={ugx(pl.opexTotal + pl.shrinkage + pl.cashShort + pl.interest)} sub="operating, write-offs, interest" />
+        <Stat label={pl.net >= 0 ? 'Net profit' : 'Net loss'} value={ugx(pl.net)} sub={`${pl.netMargin.toFixed(1)}% of sales`} />
       </div>
       <Card title="Income flow">
         <div className="space-y-2.5">{flow.map(([l, v, tone]) => (

@@ -8,6 +8,7 @@ import { getAuth } from 'firebase-admin/auth';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 import cron from 'node-cron';
 import { registerSubscriptionWebhook, registerClaimRoutes } from './server/subscriptions.js';
+import { registerBillingRoutes, startBillingWorker } from './server/billing.js';
 import { startEfrisWorker } from './server/efris.js';
 import { registerAdminRoutes } from './server/admin.js';
 import { securityHeaders, rateLimit } from './server/security.js';
@@ -103,6 +104,9 @@ app.use(express.json({ limit: '32kb' }));
 registerClaimRoutes(app, { db, authAdmin, onClaim: notifyClaim });
 registerAdminRoutes(app, { db, authAdmin, onActivated: notifyActivated });
 startEfrisWorker(db);
+const billing = { db, authAdmin, resend, from: process.env.RESEND_FROM_EMAIL || 'RadiExpense <radiexpense@slirus.com>', adminEmail: process.env.ADMIN_EMAIL || 'slirushub@gmail.com' };
+registerBillingRoutes(app, billing);
+startBillingWorker(billing);
 
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
@@ -281,7 +285,7 @@ app.post('/api/send-welcome-email', requireUser, async (req, res) => {
     const { data, error } = await resend.emails.send({
       from: FROM_EMAIL,
       to: [email],
-      reply_to: 'radiexpense@slirus.com',
+      replyTo: 'radiexpense@slirus.com',
       subject: `Welcome to RadiExpense, ${fullName.split(' ')[0]}!`,
       html,
       text,
@@ -379,7 +383,7 @@ app.post('/api/send-verification-email', requireUser, async (req, res) => {
     const { data, error } = await resend.emails.send({
       from: FROM_EMAIL,
       to: [email],
-      reply_to: 'radiexpense@slirus.com',
+      replyTo: 'radiexpense@slirus.com',
       subject: 'Verify your email for RadiExpense',
       html,
       headers: { 'X-Entity-Ref-ID': `verify-${Date.now()}` },
@@ -600,7 +604,7 @@ function buildProActivatedEmailHtml({ fullName, email, businessName, phone, addr
 }
 
 /** Builds the HTML body for the "expiring in 3 days" reminder email. */
-function buildExpiryReminderEmailHtml({ fullName, businessName, billingCycle, expiresAtLabel }) {
+function buildExpiryReminderEmailHtml({ fullName, businessName, tier, billingCycle, expiresAtLabel }) {
   const firstName = (fullName || '').trim().split(' ')[0] || 'there';
   return `
     <!DOCTYPE html>
@@ -616,7 +620,7 @@ function buildExpiryReminderEmailHtml({ fullName, businessName, billingCycle, ex
       <div style="padding:32px;">
         <p style="font-size:15px;color:#374151;">Hi ${firstName},</p>
         <p style="font-size:14px;color:#6B7280;line-height:1.7;">
-          <strong>${businessName}</strong>'s Pro (${CYCLE[billingCycle] || 'Monthly'}) plan expires on
+          <strong>${esc(businessName)}</strong>'s ${TIERS[tier]?.label || 'Pro'} (${CYCLE[billingCycle] || billingCycle || 'Monthly'}) plan expires on
           <strong style="color:#1F2937;">${expiresAtLabel}</strong>. Renew before then to avoid any interruption —
           if it lapses, Pro stays usable for a further 3-day grace period, after which the account automatically
           falls back to the Free tier (your data is always kept safe either way).
@@ -684,7 +688,7 @@ function buildAccountDeletedEmailHtml({ fullName, businessName }) {
 
 // ─── Subscription payment emails ────────────────────────────────────────────
 async function sendMail(to, subject, html) {
-  const { error } = await resend.emails.send({ from: FROM_EMAIL, to: [to], reply_to: 'radiexpense@slirus.com', subject, html });
+  const { error } = await resend.emails.send({ from: FROM_EMAIL, to: [to], replyTo: 'radiexpense@slirus.com', subject, html });
   if (error) throw new Error(error.message);
 }
 const logMail = (e) => console.error('[Email] ❌ payment email failed:', e.message);
@@ -1017,14 +1021,10 @@ async function runSubscriptionSweep() {
       if (daysUntilExpiry <= REMINDER_DAYS_BEFORE && daysUntilExpiry >= 0 && u.expiryReminderSentFor !== expiresAtKey && u.email) {
         try {
           const html = buildExpiryReminderEmailHtml({
-            fullName: u.fullName, businessName: u.businessName,
+            fullName: esc(u.fullName), businessName: u.businessName, tier: u.tier,
             billingCycle: u.billingCycle, expiresAtLabel: formatExpiryEAT(expiresAt),
           });
-          await resend.emails.send({
-            from: FROM_EMAIL, to: [u.email], reply_to: 'radiexpense@slirus.com',
-            subject: `⏳ Your RadiExpense Pro plan expires in ${Math.max(daysUntilExpiry, 0)} day(s)`,
-            html,
-          });
+          await sendMail(u.email, `⏳ Your RadiExpense ${TIERS[u.tier]?.label || 'Pro'} plan expires in ${Math.max(daysUntilExpiry, 0)} day(s)`, html);
           await docSnap.ref.update({ expiryReminderSentFor: expiresAtKey });
           reminders++;
         } catch (e) {
@@ -1041,7 +1041,7 @@ async function runSubscriptionSweep() {
           if (u.email) {
             const html = buildDowngradedEmailHtml({ fullName: u.fullName, businessName: u.businessName });
             await resend.emails.send({
-              from: FROM_EMAIL, to: [u.email], reply_to: 'radiexpense@slirus.com',
+              from: FROM_EMAIL, to: [u.email], replyTo: 'radiexpense@slirus.com',
               subject: `Your RadiExpense account is now on the Free tier`,
               html,
             });

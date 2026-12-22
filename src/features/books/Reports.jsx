@@ -20,7 +20,7 @@ export default function Reports({ biz, books, range, period }) {
             <SHead>Cost of goods sold</SHead><SRow label="Cost of goods sold" amount={pl.cogs} indent /><SRow bold label="Gross profit" amount={pl.grossProfit} note={`${pl.grossMargin.toFixed(1)}%`} />
             <SHead>Operating expenses</SHead>{pl.opex.map((o) => <SRow key={o.name} label={o.name} amount={o.amount} indent />)}<SRow bold label="Total operating expenses" amount={pl.opexTotal} />
             <SHead>Other</SHead><SRow label="Write-offs & damaged returns" amount={pl.shrinkage} indent /><SRow label="Till over/short" amount={pl.cashShort} indent /><SRow label="Loan interest & fees" amount={pl.interest} indent />
-            <SRow bold label="Net profit" amount={pl.net} note={`${pl.netMargin.toFixed(1)}%`} /></>)}
+            <SRow bold label={pl.net >= 0 ? 'Net profit' : 'Net loss'} amount={pl.net} note={`${pl.netMargin.toFixed(1)}%`} /></>)}
           {tab === 'bs' && (<>
             <SHead>Assets</SHead>{bs.assets.map((r) => <SRow key={r.code} label={`${r.code} ${r.name}`} amount={r.amount} indent />)}<SRow bold label="Total assets" amount={bs.totalAssets} />
             <SHead>Liabilities</SHead>{bs.liabilities.map((r) => <SRow key={r.code} label={`${r.code} ${r.name}`} amount={r.amount} indent />)}<SRow bold label="Total liabilities" amount={bs.totalLiabilities} />

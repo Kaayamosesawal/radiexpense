@@ -6,6 +6,7 @@ import { payPurchase } from '../../lib/store.js';
 import { daysLeft, fmtDate } from '../../lib/inventoryAnalytics.js';
 import { Alert, Chip, Field, Modal, btn, inputCls } from '../../components/ui.jsx';
 import { PAY_METHODS } from './RestockModal.jsx';
+import { describeQty } from '../../lib/pricing.js';
 
 const TONE = { PAID: 'green', PARTIAL: 'amber', UNPAID: 'red' };
 const newPayId = () => `pay_${Date.now().toString(36)}${(globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2)).replace(/-/g, '').slice(0, 8)}`;
@@ -40,7 +41,7 @@ export default function Payables({ biz }) {
             <div key={x.id} className="flex flex-wrap items-center justify-between gap-2 border-b p-3 text-sm last:border-0">
               <div className="min-w-0">
                 <p className="truncate font-bold">{x.supplier || 'Supplier not named'} <Chip tone={TONE[x.status]}>{x.status}</Chip></p>
-                <p className="truncate text-xs text-gray-500">{(x.lines || []).map((l) => `${l.name || 'Item'} ×${l.qty}`).join(', ')} · {fmtDate(x.createdAt)}</p>
+                <p className="truncate text-xs text-gray-500">{(x.lines || []).map((l) => `${l.name || 'Item'} ×${describeQty(l)}`).join(', ')} · {fmtDate(x.createdAt)}</p>
                 {x.balance > 0 && x.dueDate && <p className={`text-xs font-bold ${d < 0 ? 'text-red-600' : 'text-gray-500'}`}>{d < 0 ? `Overdue by ${-d} day${d === -1 ? '' : 's'}` : d === 0 ? 'Due today' : `Due ${x.dueDate}`}</p>}
               </div>
               <div className="flex items-center gap-3">

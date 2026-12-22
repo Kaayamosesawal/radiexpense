@@ -1,4 +1,6 @@
 import { splitVat } from '../../../shared/ledger.js';
+import { printPdf } from '../../lib/pdf.js';
+import { describeQty } from '../../lib/pricing.js';
 
 const money = (n) => `UGX ${Number(n || 0).toLocaleString()}`;
 export const METHODS = { cash: 'Cash', mtn_momo: 'MTN MoMo', airtel_money: 'Airtel Money', card: 'Card', bank: 'Bank transfer' };
@@ -18,6 +20,8 @@ export function toReceipt(id, sale, later = []) {
   const paid = paidNow + sum(later, (p) => p.amount);
   const credited = Number(sale.credited || 0);   // goods returned against this invoice (a credit note, no cash paid out)
   const balance = Math.max(0, total - paid - credited);
+  // Lines are already net of any discount (their `gross` is what the customer pays); this is the amount given off, for display
+  const discount = Math.round(Number(sale.discount ?? sum(sale.lines, (l) => l.discount)) || 0);
 
   // Every payment in order, each with what was still owing right after it
   let owing = total - credited;
@@ -28,7 +32,7 @@ export function toReceipt(id, sale, later = []) {
   ].map((p) => { owing -= p.amount; return { ...p, method: METHODS[p.method] || p.method, balanceAfter: owing }; });
 
   return {
-    id, total, lines: sale.lines,
+    id, total, lines: sale.lines, discount, discountReason: sale.discountReason || '',
     vat: sale.vat ?? sale.lines.reduce((s, l) => s + splitVat(l.gross, l.taxCategory).vat, 0),
     date, method: METHODS[t.method] || t.method || '',
     received: t.received ?? paidNow, change: Math.max(0, (t.received ?? paidNow) - paidNow),
@@ -45,8 +49,72 @@ const KEY = 'radi.receiptWidth';
 export const getWidth = () => { try { return localStorage.getItem(KEY) === '58' ? 58 : 80; } catch { return 80; } };
 export const setWidth = (w) => { try { localStorage.setItem(KEY, String(w)); } catch { /* keep the default */ } };
 
-// Opens the print window; `fill` adds the rows
-function sheet(shop, fill) {
+// ── Receipt footer: logo, small QR code with the details, "Powered by RadiExpense"
+// Short plain text so the QR stays small and scans on 58mm and 80mm rolls.
+function qrText(r, shop, kind, payment) {
+  const cut = (s, n = 18) => (String(s).length > n ? `${String(s).slice(0, n - 1)}~` : String(s));
+  const items = r.lines.slice(0, 4).map((l) => `${describeQty(l)} x ${cut(l.name)}: ${Number(l.gross).toLocaleString()}`);
+  return [
+    shop, `${kind} ${num(r)}`, new Date(payment ? payment.date : r.date).toLocaleString('en-UG', { dateStyle: 'short', timeStyle: 'short' }),
+    r.customer && `Customer: ${cut(r.customer.name)}`,
+    ...(payment ? [] : [...items, r.lines.length > 4 && `+${r.lines.length - 4} more items`]),
+    !payment && r.discount > 0 && `Discount: ${money(r.discount)}`,
+    `Total: ${money(r.total)}`,
+    !payment && `VAT: ${money(r.vat)}`,
+    payment && `Paid: ${money(payment.amount)}`,
+    !payment && r.paid > 0 && `Paid: ${money(r.paid)}`,
+    r.balance > 0 && `Balance: ${money(payment ? payment.balanceAfter : r.balance)}`,
+    r.dueDate && r.balance > 0 && `Due: ${r.dueDate}`,
+  ].filter(Boolean).join('\n');
+}
+
+const settled = (img) => new Promise((resolve) => {
+  img.onload = resolve;
+  img.onerror = () => { img.remove(); resolve(); };   // a missing image never blocks printing
+});
+
+async function qrImage(text) {
+  try {
+    const mod = await import('qrcode');                // npm i qrcode
+    return await (mod.default || mod).toDataURL(text, { errorCorrectionLevel: 'L', margin: 1, width: 320 });
+  } catch { return null; }                             // no QR is better than no receipt
+}
+
+async function addFooter(d, narrow, text) {
+  const mm = narrow ? 15 : 18;                         // logo and QR are the same square size
+  const box = d.body.appendChild(d.createElement('div'));
+  box.style.cssText = 'margin-top:8px;break-inside:avoid';
+
+  // one line: logo on the left end, QR code on the right end
+  const row = box.appendChild(d.createElement('div'));
+  row.style.cssText = 'display:flex;justify-content:space-between;align-items:center';
+  const size = `width:${mm}mm;height:${mm}mm`;
+
+  const logo = row.appendChild(d.createElement('img'));
+  logo.alt = '';
+  logo.style.cssText = `${size};object-fit:contain;filter:grayscale(1) contrast(1.6)`;
+  const logoDone = settled(logo);
+  logo.src = `${window.location.origin}/logo1.png`;
+
+  const url = await qrImage(text);
+  if (url) {
+    const qr = row.appendChild(d.createElement('img'));
+    qr.alt = '';
+    qr.style.cssText = `${size};image-rendering:pixelated`;
+    const qrDone = settled(qr);
+    qr.src = url;
+    await qrDone;
+  }
+
+  const by = box.appendChild(d.createElement('div'));
+  by.style.cssText = `margin-top:3px;text-align:center;font-size:${narrow ? 8 : 9}px`;
+  by.append('Powered by ');
+  by.appendChild(d.createElement('b')).textContent = 'RadiExpense';
+  await logoDone;
+}
+
+// Opens the print window; `fill` adds the rows, `qr` is the text for the QR code
+async function sheet(shop, fill, qr) {
   const w = window.open('', '_blank', 'width=360,height=600');
   if (!w) return alert('Allow pop-ups to print receipts.');
   const d = w.document;
@@ -65,7 +133,22 @@ function sheet(shop, fill) {
   const centre = 'justify-content:center;font-weight:bold';
   add(shop, '', centre);
   fill(add, rule, centre);
+  await addFooter(d, narrow, qr);                      // images are loaded before the print dialog opens
   w.focus(); w.print();
+}
+
+// One row per item ("Rice (2 sacks x 50,000)"), then a discount row under it when the price was haggled down.
+// Each row shows what the customer pays for it, i.e. after any discount. A subtotal and discount total follow when there was one.
+function addLines(add, r) {
+  r.lines.forEach((l) => {
+    const off = Math.round(Number(l.discount) || 0);
+    add(`${l.name} (${describeQty(l)} x ${Number(l.unitPrice).toLocaleString()})`, money(Number(l.gross) + off));
+    if (off > 0) add('  Discount', `-${money(off)}`);
+  });
+  if (r.discount > 0) {
+    add('Subtotal', money(r.total + r.discount), 'border-top:1px dashed;margin-top:6px;padding-top:6px');
+    add(r.discountReason ? `Discount (${r.discountReason})` : 'Discount', `-${money(r.discount)}`);
+  }
 }
 
 // Normal receipt, or (with `payment`) a receipt for money paid against an invoice
@@ -88,14 +171,14 @@ export function printReceipt(r, shop, payment) {
     add(new Date(r.date).toLocaleString());
     add(`No. ${num(r)}`);
     add('', '', rule);
-    r.lines.forEach((l) => add(`${l.name} (${l.qty} x ${Number(l.unitPrice).toLocaleString()})`, money(l.gross)));
+    addLines(add, r);
     add('TOTAL', money(r.total), `${rule};font-weight:bold`);
     add('VAT included', money(r.vat));
     add('Paid by', r.method);
     add('Amount received', money(r.received));
     add('Change', money(r.change), 'font-weight:bold');
     add('Thank you', '', `${rule};justify-content:center`);
-  });
+  }, qrText(r, shop, payment ? 'Payment receipt' : 'Receipt', payment));
 }
 
 export function printInvoice(r, shop) {
@@ -106,13 +189,38 @@ export function printInvoice(r, shop) {
     if (r.customer) { add('Customer', r.customer.name); if (r.customer.phone) add('Phone', r.customer.phone); }
     if (r.dueDate) add('Due date', r.dueDate);
     add('', '', rule);
-    r.lines.forEach((l) => add(`${l.name} (${l.qty} x ${Number(l.unitPrice).toLocaleString()})`, money(l.gross)));
+    addLines(add, r);
     add('TOTAL', money(r.total), `${rule};font-weight:bold`);
     add('VAT included', money(r.vat));
     if (r.paid > 0) add('Paid so far', money(r.paid));
     if (r.credited > 0) add('Returns credited', money(r.credited));
     add('BALANCE DUE', money(r.balance), 'font-weight:bold');
     add('Please pay by the due date', '', `${rule};justify-content:center`);
+  }, qrText(r, shop, 'Invoice'));
+}
+
+// A4 branded invoice (RadiExpense PDF styling) to download or email. The thermal printInvoice stays for the till.
+export function downloadInvoicePdf(r, shop) {
+  const n = (v) => Number(v || 0).toLocaleString();
+  const who = r.customer ? `Customer: ${r.customer.name}${r.customer.phone ? ` (${r.customer.phone})` : ''}` : '';
+  return printPdf({
+    title: `Invoice ${num(r)}`,
+    subtitle: [shop, new Date(r.date).toLocaleDateString('en-UG', { dateStyle: 'long' }), who, r.dueDate && `Due ${r.dueDate}`, 'amounts in UGX']
+      .filter(Boolean).join(' | '),
+    headers: ['Item', 'Qty', 'Unit price', 'Amount'],
+    rows: [
+      ...r.lines.flatMap((l) => {
+        const off = Math.round(Number(l.discount) || 0);
+        return [[l.name, describeQty(l), n(l.unitPrice), n(Number(l.gross) + off)], ...(off > 0 ? [['\u00a0\u00a0Discount', '\u00a0', '\u00a0', `-${n(off)}`]] : [])];
+      }),
+      ...(r.discount > 0 ? [['Subtotal', '\u00a0', '\u00a0', n(r.total + r.discount)], [`Discount${r.discountReason ? ` (${r.discountReason})` : ''}`, '\u00a0', '\u00a0', `-${n(r.discount)}`]] : []),
+      ['TOTAL', '\u00a0', '\u00a0', n(r.total)],
+      ['VAT included', '\u00a0', '\u00a0', n(r.vat)],
+      ...(r.paid > 0 ? [['Paid so far', '\u00a0', '\u00a0', n(r.paid)]] : []),
+      ...(r.credited > 0 ? [['Returns credited', '\u00a0', '\u00a0', n(r.credited)]] : []),
+      ['BALANCE DUE', '\u00a0', '\u00a0', n(r.balance)],
+    ],
+    filename: `Invoice-${num(r)}.pdf`,
   });
 }
 
@@ -121,7 +229,8 @@ export function whatsappLink(r, shop) {
   const phone = String(r.customer?.phone || '').replace(/\D/g, '').replace(/^0/, '256');
   const text = [
     `${shop}, invoice ${num(r)}`,
-    ...r.lines.map((l) => `${l.qty} x ${l.name}: ${money(l.gross)}`),
+    ...r.lines.map((l) => `${describeQty(l)} x ${l.name}: ${money(l.gross)}`),
+    r.discount > 0 && `Discount: ${money(r.discount)}`,
     `Total: ${money(r.total)}`,
     r.paid > 0 && `Paid: ${money(r.paid)}`,
     `Balance due: ${money(r.balance)}`,

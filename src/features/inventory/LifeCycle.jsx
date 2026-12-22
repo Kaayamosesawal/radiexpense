@@ -5,6 +5,7 @@ import { ugx, useLive } from '../../hooks/useLive.js';
 import { adjustStock } from '../../lib/store.js';
 import { DAY, EXPIRY_BANDS, MOVE_LABEL, expiryRows, fmtDate, isIncoming, isOutgoing, onHandMap, startOfToday, stockAlerts } from '../../lib/inventoryAnalytics.js';
 import { Alert, Chip, btn, inputCls } from '../../components/ui.jsx';
+import { formatStock } from '../../lib/pricing.js';
 
 const TABS = [['alerts', 'Stock alerts'], ['expiry', 'Expiry'], ['in', 'Incoming'], ['out', 'Outgoing']];
 const BAND_TONE = { expired: 'red', week: 'red', month: 'amber', quarter: 'amber', ok: 'green' };
@@ -51,7 +52,7 @@ export default function Lifecycle({ biz, products, stock }) {
             <tbody>
               {!alerts.length && <tr><td colSpan={5} className="p-6 text-center text-gray-500">All items are above their reorder level 👍 (set a reorder level on each item to get alerts).</td></tr>}
               {alerts.map((r) => <tr key={r.p.id} className="border-t"><td className="p-3 font-bold">{r.p.name}</td><td><Chip tone={r.status === 'out' ? 'red' : 'amber'}>{r.status === 'out' ? 'Out of stock' : 'Low'}</Chip></td>
-                <td className="text-right">{r.n} {r.p.unit}</td><td className="text-right">{r.p.reorderLevel || '—'}</td><td className="p-3 text-right font-black">{r.suggest} {r.p.unit}</td></tr>)}
+                <td className="text-right">{formatStock(r.p, r.n)}</td><td className="text-right">{r.p.reorderLevel ? formatStock(r.p, r.p.reorderLevel) : '—'}</td><td className="p-3 text-right font-black">{formatStock(r.p, r.suggest)}</td></tr>)}
             </tbody></table>
         </div>)}
 
@@ -65,7 +66,7 @@ export default function Lifecycle({ biz, products, stock }) {
               {!shownExp.length && <tr><td colSpan={6} className="p-6 text-center text-gray-500">Nothing here. Expiry dates come from goods received and Excel imports (batch + expiry columns).</td></tr>}
               {shownExp.map((r) => <tr key={r.key} className="border-t"><td className="p-3 font-bold">{r.name}</td><td>{r.batch || '—'}</td>
                 <td><Chip tone={BAND_TONE[r.band]}>{r.days < 0 ? `Expired ${-r.days}d ago` : r.days === 0 ? 'Today' : `${r.days}d left`}</Chip> <span className="ml-1 text-xs text-gray-500">{r.expiry}</span></td>
-                <td className="text-right">{r.qty}</td><td className="text-right">{ugx(r.value)}</td>
+                <td className="text-right">{name.get(r.productId) ? formatStock(name.get(r.productId), r.qty) : r.qty}</td><td className="text-right">{ugx(r.value)}</td>
                 <td className="p-3 text-right">{r.band === 'expired' && biz.can('writeoff') && (() => { const g = expiredByProduct.get(`${r.branchId}|${r.productId}`); const k = `${r.branchId}|${r.productId}`;
                   return <button className={btn.danger} disabled={busy === k} onClick={() => writeOff(r.productId, r.branchId, g.qty, r.name)}>Write off {g.qty}</button>; })()}</td></tr>)}
             </tbody></table>
@@ -84,7 +85,7 @@ export default function Lifecycle({ biz, products, stock }) {
             <tbody>
               {!list.length && <tr><td colSpan={5} className="p-6 text-center text-gray-500">{moves.loading ? 'Loading…' : 'No movements in this period.'}</td></tr>}
               {list.slice(0, 200).map((m) => <tr key={m.id} className="border-t"><td className="p-3 text-xs text-gray-500">{fmtDate(m.createdAt)}</td><td className="font-bold">{name.get(m.productId)?.name || m.productId}</td>
-                <td><Chip tone={tab === 'in' ? 'green' : 'orange'}>{MOVE_LABEL[m.type] || m.type}</Chip></td><td className="text-right">{m.qty > 0 ? '+' : ''}{m.qty}</td><td className="p-3 text-right">{ugx(Math.abs(m.value || 0))}</td></tr>)}
+                <td><Chip tone={tab === 'in' ? 'green' : 'orange'}>{MOVE_LABEL[m.type] || m.type}</Chip></td><td className="text-right">{m.qty > 0 ? '+' : '−'}{name.get(m.productId) ? formatStock(name.get(m.productId), Math.abs(m.qty)) : Math.abs(m.qty)}</td><td className="p-3 text-right">{ugx(Math.abs(m.value || 0))}</td></tr>)}
             </tbody></table>
         </div>
       </>)}

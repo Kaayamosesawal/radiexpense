@@ -2,12 +2,13 @@ import { useEffect, useMemo, useState } from 'react';
 import { ugx } from '../../hooks/useLive.js';
 import { daysLeft } from '../../lib/inventoryAnalytics.js';
 import { Chip } from '../../components/ui.jsx';
+import { baseUnit, describeTiers, describeUnits, formatStock } from '../../lib/pricing.js';
 
 // Built-in columns. `info` = { n: on hand, value: stock value, expiry: next expiry date }.
 const COLS = [
-  { id: 'stock', label: 'In stock', num: true, get: (p, x) => x.n, show: (p, x) => `${x.n} ${p.unit || ''}` },
-  { id: 'price', label: 'Price', num: true, get: (p) => p.price, show: (p) => ugx(p.price) },
-  { id: 'cost', label: 'Cost', num: true, get: (p) => p.cost || 0, show: (p) => ugx(p.cost) },
+  { id: 'stock', label: 'In stock', num: true, get: (p, x) => x.n, show: (p, x) => formatStock(p, x.n) },
+  { id: 'price', label: 'Price', num: true, get: (p) => p.price, show: (p) => `${ugx(p.price)} / ${baseUnit(p)}` },
+  { id: 'cost', label: 'Cost', num: true, get: (p) => p.cost || 0, show: (p) => `${ugx(p.cost)} / ${baseUnit(p)}` },
   { id: 'margin', label: 'Margin', num: true, get: (p) => (p.price > 0 && p.cost > 0 ? ((p.price - p.cost) / p.price) * 100 : -1), show: (p) => (p.price > 0 && p.cost > 0 ? `${(((p.price - p.cost) / p.price) * 100).toFixed(0)}%` : '—') },
   { id: 'value', label: 'Stock value', num: true, get: (p, x) => x.value, show: (p, x) => ugx(x.value) },
   { id: 'expiry', label: 'Next expiry', get: (p, x) => x.expiry || '9999', show: (p, x) => { if (!x.expiry) return '—'; const d = daysLeft(x.expiry); return <Chip tone={d < 0 ? 'red' : d <= 30 ? 'amber' : 'green'}>{x.expiry}</Chip>; } },
@@ -15,6 +16,8 @@ const COLS = [
   { id: 'sku', label: 'SKU', get: (p) => p.sku || '', show: (p) => p.sku || '—' },
   { id: 'barcode', label: 'Barcode', get: (p) => p.barcode || '', show: (p) => p.barcode || '—' },
   { id: 'unit', label: 'Unit', get: (p) => p.unit || '', show: (p) => p.unit || '—' },
+  { id: 'units', label: 'Selling units', get: (p) => describeUnits(p), show: (p) => describeUnits(p) || '—' },
+  { id: 'wholesale', label: 'Wholesale prices', get: (p) => describeTiers(p), show: (p) => describeTiers(p) || '—' },
   { id: 'reorderLevel', label: 'Reorder at', num: true, get: (p) => p.reorderLevel || 0, show: (p) => p.reorderLevel || '—' },
   { id: 'taxCategory', label: 'Tax', get: (p) => p.taxCategory || '', show: (p) => p.taxCategory || 'standard' },
 ];
@@ -49,7 +52,7 @@ export default function ItemsTable({ rows, info, customKeys, ownerUid, onOpen, o
         <table className="w-full text-left text-sm">
           <thead><tr className="text-xs text-gray-500">{head('name', 'Item')}{cols.map((c) => <th key={c.id} className={`whitespace-nowrap p-3 ${c.num ? 'text-right' : ''}`}><button onClick={() => setSort({ id: c.id, dir: sort.id === c.id ? -sort.dir : 1 })} className="font-black">{c.label}{sort.id === c.id ? (sort.dir > 0 ? ' ▲' : ' ▼') : ''}</button></th>)}{onRestock && <th className="p-3" />}</tr></thead>
           <tbody>
-            {!sorted.length && <tr><td colSpan={cols.length + 1 + (onRestock ? 1 : 0)}className="p-6 text-center text-gray-500">No items match.</td></tr>}
+            {!sorted.length && <tr><td colSpan={cols.length + 1 + (onRestock ? 1 : 0)} className="p-6 text-center text-gray-500">No items match.</td></tr>}
             {sorted.map((p) => <tr key={p.id} onClick={() => onOpen(p)} className="cursor-pointer border-t hover:bg-orange-50">
               <td className="max-w-[14rem] truncate p-3 font-bold">{p.name}</td>
               {cols.map((c) => <td key={c.id} className={`whitespace-nowrap p-3 ${c.num ? 'text-right' : ''}`}>{c.show(p, info.get(p.id) || { n: 0, value: 0 })}</td>)}

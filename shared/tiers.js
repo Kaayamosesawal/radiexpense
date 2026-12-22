@@ -87,7 +87,7 @@ export const BUSINESS_TYPES = {
   cafe:       { label: 'Café',            trackBatch: false, defaultTax: 'standard', fields: ['menuCategory', 'recipe', 'size'], recipes: true },
   retail:     { label: 'Retail shop',     trackBatch: false, defaultTax: 'standard', fields: ['brand', 'size', 'color'] },
   supermarket:{ label: 'Supermarket',     trackBatch: true,  defaultTax: 'standard', fields: ['brand', 'aisle', 'weighed'] },
-  wholesale:  { label: 'Wholesale shop',  trackBatch: false, defaultTax: 'standard', fields: ['brand', 'packSize', 'wholesalePrice'], uom: true },
+  wholesale:  { label: 'Wholesale shop',  trackBatch: false, defaultTax: 'standard', fields: ['brand'], uom: true },   // pack sizes and wholesale prices are now real item settings (Selling units, Wholesale prices)
 };
 
 // ── Excel import: canonical columns + header aliases ────────────────────────
@@ -101,6 +101,9 @@ export const IMPORT_COLUMNS = [
   { key: 'cost',         type: 'number', aliases: ['cost', 'cost price', 'buying price', 'purchase price'] },
   { key: 'qty',          type: 'number', aliases: ['qty', 'quantity', 'stock', 'opening stock', 'on hand'] },
   { key: 'reorderLevel', type: 'number', aliases: ['reorder level', 'min stock', 'min', 'reorder'] },
+  // Text columns: "box=24@48000; sack=50" and "12=1800; 100=1700" (parsed in lib/pricing.js)
+  { key: 'units',        aliases: ['selling units', 'extra units', 'pack units', 'packaging'] },
+  { key: 'tiers',        aliases: ['wholesale prices', 'wholesale tiers', 'bulk prices', 'price tiers'] },
   { key: 'taxCategory',  aliases: ['tax', 'vat', 'tax category'] },
   { key: 'batch',        aliases: ['batch', 'batch no', 'lot'] },
   { key: 'expiry',       aliases: ['expiry', 'expiry date', 'exp', 'expires'] },

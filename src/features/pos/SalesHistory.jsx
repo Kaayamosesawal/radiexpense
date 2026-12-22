@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { getFirestore, collection, query, where, onSnapshot } from 'firebase/firestore';
-import { toReceipt, printReceipt, printInvoice, whatsappLink, getWidth, setWidth, METHODS } from './receipt.js';
+import { toReceipt, printReceipt, printInvoice, downloadInvoicePdf, whatsappLink, getWidth, setWidth, num, METHODS } from './receipt.js';
+import { printPdf } from '../../lib/pdf.js';
+import { describeQty } from '../../lib/pricing.js';
 
 const day = (ms) => new Date(ms).toLocaleDateString('en-CA'); // YYYY-MM-DD, local time
 // Quote every cell, and stop spreadsheets treating text as a formula
@@ -39,12 +41,31 @@ export default function SalesHistory({ uid, shop, queued, onPay }) {
     .sort((a, b) => b.date - a.date);
 
   const exportCsv = () => {
-    const table = [['Receipt', 'Date', 'Customer', 'Items', 'Total', 'VAT', 'Paid', 'Balance', 'Due date', 'Method', 'Received', 'Change', 'Payment status', 'Sync status'],
-      ...rows.map((r) => [r.id, new Date(r.date).toLocaleString(), r.customer?.name || '', r.lines.map((l) => `${l.qty} x ${l.name}`).join('; '),
-        r.total, r.vat, r.paid, r.balance, r.dueDate, r.method, r.received, r.change, STATUS[r.status], r.waiting ? 'Waiting to sync' : 'Synced'])];
+    const table = [['Receipt', 'Date', 'Customer', 'Items', 'Discount', 'Discount reason', 'Total', 'VAT', 'Paid', 'Balance', 'Due date', 'Method', 'Received', 'Change', 'Payment status', 'Sync status'],
+      ...rows.map((r) => [r.id, new Date(r.date).toLocaleString(), r.customer?.name || '', r.lines.map((l) => `${describeQty(l)} x ${l.name}`).join('; '),
+        r.discount, r.discountReason, r.total, r.vat, r.paid, r.balance, r.dueDate, r.method, r.received, r.change, STATUS[r.status], r.waiting ? 'Waiting to sync' : 'Synced'])];
     const url = URL.createObjectURL(new Blob(['\ufeff' + table.map((r) => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv' }));
     Object.assign(document.createElement('a'), { href: url, download: `sales-${show === 'owing' ? 'owing' : `${from}-to-${to}`}.csv` }).click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const exportPdf = () => {
+    const sum = (f) => rows.reduce((s, r) => s + f(r), 0);
+    const n = (v) => Number(v || 0).toLocaleString();
+    const range = show === 'owing' ? 'unpaid and part paid sales' : `${from} to ${to}${show === 'paid' ? ', paid only' : ''}`;
+    printPdf({
+      title: show === 'owing' ? 'Sales owing' : 'Sales history',
+      subtitle: `${shop} | ${range} | ${rows.length} sales | amounts in UGX`,
+      landscape: true,
+      headers: ['Receipt', 'Date', 'Customer', 'Items', 'Total', 'Paid', 'Balance', 'Status'],
+      rows: [
+        ...rows.map((r) => [num(r), new Date(r.date).toLocaleString('en-UG', { dateStyle: 'short', timeStyle: 'short' }), r.customer?.name || '\u00a0',
+          r.lines.map((l) => `${describeQty(l)} x ${l.name}`).join('; '), n(r.total), n(r.paid), n(r.balance),
+          `${STATUS[r.status]}${r.dueDate && r.balance > 0 ? `, due ${r.dueDate}` : ''}${r.waiting ? ' (not synced)' : ''}`]),
+        ...(rows.length ? [['TOTAL', '\u00a0', '\u00a0', '\u00a0', n(sum((r) => r.total)), n(sum((r) => r.paid)), n(sum((r) => r.balance)), '\u00a0']] : []),
+      ],
+      filename: `sales-${show === 'owing' ? 'owing' : `${from}-to-${to}`}.pdf`,
+    });
   };
 
   const startPay = (r) => { setPayFor(r.id); setAmount(String(r.balance)); setPayMethod('cash'); };
@@ -73,6 +94,7 @@ export default function SalesHistory({ uid, shop, queued, onPay }) {
           <input type="date" aria-label="To" value={to} onChange={(e) => setTo(e.target.value)} className="rounded border p-1 text-sm" />
         </>}
         <button type="button" onClick={exportCsv} disabled={!rows.length} className="rounded-xl border px-3 py-1 text-sm font-bold disabled:opacity-40">Export to Excel (CSV)</button>
+        <button type="button" onClick={exportPdf} disabled={!rows.length} className="rounded-xl border px-3 py-1 text-sm font-bold disabled:opacity-40">Export to PDF</button>
       </div>
       <p className="mt-2 text-sm font-bold">{rows.length} sales, UGX {rows.reduce((s, r) => s + r.total, 0).toLocaleString()}
         {rows.some((r) => r.balance > 0) && <span className="text-orange-600">, owing UGX {rows.reduce((s, r) => s + r.balance, 0).toLocaleString()}</span>}</p>
@@ -83,8 +105,9 @@ export default function SalesHistory({ uid, shop, queued, onPay }) {
         <li key={r.id} className="py-2 text-sm">
           <div className="flex items-center justify-between gap-2">
             <span className="min-w-0">
-              <span className="block truncate">{r.customer && <b>{r.customer.name}: </b>}{r.lines.map((l) => `${l.qty} x ${l.name}`).join(', ')}</span>
+              <span className="block truncate">{r.customer && <b>{r.customer.name}: </b>}{r.lines.map((l) => `${describeQty(l)} x ${l.name}`).join(', ')}</span>
               <span className="text-xs text-gray-500">{new Date(r.date).toLocaleString()}{r.method && `, ${r.method}`}{r.waiting && ', waiting to sync'}</span>
+              {r.discount > 0 && <span className="block text-xs text-orange-600">Discount UGX {r.discount.toLocaleString()}{r.discountReason && ` (${r.discountReason})`}</span>}
               {r.balance > 0 && <span className={`block text-xs font-bold ${overdue ? 'text-red-600' : 'text-orange-600'}`}>
                 {STATUS[r.status]}, owes UGX {r.balance.toLocaleString()}{r.dueDate && `, due ${r.dueDate}`}{overdue && ' (overdue)'}</span>}
             </span>
@@ -94,6 +117,7 @@ export default function SalesHistory({ uid, shop, queued, onPay }) {
             {!r.credit && <button type="button" onClick={() => printReceipt(r, shop)} className={btn}>Receipt</button>}
             {r.credit && <>
               <button type="button" onClick={() => printInvoice(r, shop)} className={btn}>Invoice</button>
+              <button type="button" onClick={() => downloadInvoicePdf(r, shop)} className={btn}>Invoice PDF</button>
               {r.balance > 0 && <a href={whatsappLink(r, shop)} target="_blank" rel="noreferrer" className={btn}>WhatsApp</a>}
               {r.payments.map((p) => <button key={p.id} type="button" onClick={() => printReceipt(r, shop, p)} className={btn}>Receipt UGX {p.amount.toLocaleString()}</button>)}
               {r.balance > 0 && !r.waiting && <button type="button" onClick={() => startPay(r)} className={`${btn} bg-orange-50 font-bold`}>Record payment</button>}

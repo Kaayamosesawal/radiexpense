@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState, useCallback } from 'react';
 import { getFirestore, collection, query, where, onSnapshot } from 'firebase/firestore';
 import { recordSale, recordPayment } from '../../lib/store.js';
 import QuantityInput from './QuantityInput.jsx';
+import DiscountInput from './DiscountInput.jsx';
+import { allocate, baseUnit, describeQty, describeTiers, discountAmount, DISCOUNT_REASONS, formatStock, plural, priceFor, sellUnits, STAFF_DISCOUNT_LIMIT_PCT } from '../../lib/pricing.js';
 import CameraScanner from '../../components/CameraScanner.jsx';
 import CustomerPicker from './CustomerPicker.jsx';
 import useHardwareScanner from './useHardwareScanner.js';
@@ -37,6 +39,10 @@ export default function POS({ biz, branchId = 'main' }) {
     (s) => setCustomers(s.docs.map((d) => ({ id: d.id, ...d.data() }))), (e) => console.error('customers', e)), [biz.ownerUid]);
 
   const [received, setReceived] = useState(''); const [last, setLast] = useState(null);
+  // haggling: per-line discounts live on the cart lines; this one comes off the whole bill
+  const noDisc = { mode: 'ugx', value: '' };
+  const [billDisc, setBillDisc] = useState(noDisc); const [billOpen, setBillOpen] = useState(false); const [reason, setReason] = useState(DISCOUNT_REASONS[0]);
+  const [openLine, setOpenLine] = useState(null);
   // terms: 'now' = paid in full, 'part' = part payment, balance on credit, 'later' = invoice, nothing paid yet
   const [terms, setTerms] = useState('now'); const [customer, setCustomer] = useState(null); const [due, setDue] = useState(() => dayPlus(7));
 
@@ -61,9 +67,51 @@ export default function POS({ biz, branchId = 'main' }) {
     const s = q.trim().toLowerCase(); if (!s) return [];
     return products.filter((p) => [p.name, p.sku, p.barcode].some((v) => String(v || '').toLowerCase().includes(s))).slice(0, 8);
   }, [q, products]);
-  const total = cart.reduce((s, l) => s + Math.round(l.price * l.qty), 0); // whole shillings per line
-  const setQty = (id, qty) => setCart((c) => c.map((l) => l.id === id ? { ...l, qty } : l));
-  const remove = (id) => setCart((c) => c.filter((l) => l.id !== id));
+  // Price every cart line: unit price (retail or wholesale tier) x qty, less the line discount, then a share of the bill discount.
+  // Each line's `gross` is what the customer really pays for it, so VAT on the receipt is worked out on the discounted amount.
+  const priced = useMemo(() => {
+    const rows = cart.map((l) => {
+      const pr = priceFor(l, l.sellUnit, l.qty);
+      const gross0 = Math.round(pr.unitPrice * l.qty); // whole shillings per line
+      const own = discountAmount(gross0, l.disc);
+      return { l, pr, gross0, own, net: gross0 - own };
+    });
+    const afterLines = rows.reduce((s, r) => s + r.net, 0);
+    const bill = discountAmount(afterLines, billDisc);
+    const share = allocate(bill, rows.map((r) => r.net));
+    return { afterLines, bill, subtotal: rows.reduce((s, r) => s + r.gross0, 0),
+      rows: rows.map((r, i) => ({ ...r, gross: r.net - share[i], discount: r.own + share[i] })) };
+  }, [cart, billDisc]);
+  const total = priced.afterLines - priced.bill;
+  const discountTotal = priced.subtotal - total;
+  useEffect(() => { if (!cart.length) { setBillDisc(noDisc); setBillOpen(false); setOpenLine(null); } }, [cart.length]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Cashiers: no more than STAFF_DISCOUNT_LIMIT_PCT off a line and never below cost. Owners and managers can, with a warning.
+  const unrestricted = biz.can('override_price');   // owner and manager; the server checks the same permission
+  const flags = priced.rows.flatMap((r) => {
+    if (r.discount <= 0) return [];
+    const loss = Math.round((r.l.cost || 0) * r.pr.baseQty) - r.gross;
+    const pct = r.gross0 > 0 ? (r.discount / r.gross0) * 100 : 0;
+    return [
+      ...(loss > 0 ? [{ kind: 'loss', text: `${r.l.name}: below cost, you lose UGX ${loss.toLocaleString()}` }] : []),
+      ...(pct > STAFF_DISCOUNT_LIMIT_PCT ? [{ kind: 'limit', text: `${r.l.name}: ${pct.toFixed(0)}% off is more than ${STAFF_DISCOUNT_LIMIT_PCT}%` }] : []),
+    ];
+  });
+  const blocked = !unrestricted && flags.length > 0;
+
+  const keyOf = (id, unit) => `${id}|${unit}`;
+  const setQty = (key, qty) => setCart((c) => c.map((l) => l.key === key ? { ...l, qty } : l));
+  const remove = (key) => setCart((c) => c.filter((l) => l.key !== key));
+  const setDisc = (key, disc) => setCart((c) => c.map((l) => l.key === key ? { ...l, disc } : l));
+  // Change a line's unit (pc -> box). Boxes, sacks and packets are whole numbers; the same item in the same unit merges into one line.
+  const setUnit = (key, unit) => setCart((c) => {
+    const line = c.find((l) => l.key === key); if (!line) return c;
+    const nk = keyOf(line.id, unit);
+    const qty = unit === baseUnit(line) ? line.qty : Math.max(1, Math.round(line.qty));
+    const twin = c.find((l) => l.key === nk && l !== line);
+    if (twin) return c.filter((l) => l !== line).map((l) => l === twin ? { ...l, qty: l.qty + qty } : l);
+    return c.map((l) => l === line ? { ...l, key: nk, sellUnit: unit, qty } : l);
+  });
 
   const credit = terms !== 'now';
   const cashNow = terms === 'now' && method === 'cash';
@@ -77,19 +125,25 @@ export default function POS({ biz, branchId = 'main' }) {
   const change = paid - total;
   const shop = biz.owner?.businessName || biz.owner?.name || 'Sales receipt';
 
-  const add = (p) => { setCart((c) => c.find((l) => l.id === p.id) ? c.map((l) => l.id === p.id ? { ...l, qty: l.qty + 1 } : l) : [...c, { ...p, qty: 1 }]); setQ(''); };
+  const add = (p, unit = baseUnit(p)) => {
+    const key = keyOf(p.id, unit);
+    setCart((c) => c.find((l) => l.key === key) ? c.map((l) => l.key === key ? { ...l, qty: l.qty + 1 } : l)
+      : [...c, { ...p, key, sellUnit: unit, qty: 1, disc: noDisc }]);
+    setQ('');
+  };
   // Stock on hand, less sales still waiting to sync (queued payments don't move stock)
   const onHand = new Map(stock.filter((s) => s.branchId === branchId).map((s) => [s.productId, s.qty]));
   if (pending) loadQ().filter((s) => !s.type && s.branchId === branchId).forEach((s) => s.lines.forEach((l) => {
     const parts = products.find((p) => p.id === l.productId)?.components;
     (parts?.length ? parts : [{ productId: l.productId, qty: 1 }]).forEach((c) => onHand.set(c.productId, (onHand.get(c.productId) || 0) - c.qty * l.qty));
   }));
-  const left = (p) => p.components?.length ? '' : `${Math.round((onHand.get(p.id) || 0) * 1000) / 1000} ${p.unit || 'pc'} left`;
+  const left = (p) => p.components?.length ? '' : `${formatStock(p, onHand.get(p.id) || 0)} left`;
 
   const onCode = (code) => {
     const p = products.find((x) => x.barcode === code || x.sku === code);
-    if (p) add(p);
-    setScanNote(p ? `Added ${p.name}` : `No item with code ${code}`);
+    const boxed = p ? null : products.map((x) => ({ x, u: sellUnits(x).find((u) => !u.base && u.barcode && u.barcode === code) })).find((m) => m.u);
+    if (p) add(p); else if (boxed) add(boxed.x, boxed.u.name);
+    setScanNote(p ? `Added ${p.name}` : boxed ? `Added 1 ${boxed.u.name} of ${boxed.x.name}` : `No item with code ${code}`);
   };
   useHardwareScanner((code) => { if (biz.can('sell')) onCode(code); });
 
@@ -99,20 +153,23 @@ export default function POS({ biz, branchId = 'main' }) {
   const queuePayment = (p) => { saveQ([...loadQ(), { type: 'payment', ...p }]); setPending(loadQ().length); setFailed(''); flush(); };
 
   async function checkout() {
-    if (!cart.length || !enough) return;
+    if (!cart.length || !enough || blocked) return;
     const soldAt = Date.now();
+    if (blocked) return;
+    // qty is always in the item's base unit (that is what stock is kept in); unit/unitQty keep what was actually sold ("2 sack")
     const sale = { saleId: crypto.randomUUID(), branchId, soldAt, total,
-      lines: cart.map((l) => ({ productId: l.id, qty: l.qty })),
+      subtotal: priced.subtotal, discount: discountTotal, ...(discountTotal > 0 && { discountReason: reason }),
+      lines: priced.rows.map((r) => ({ productId: r.l.id, qty: r.pr.baseQty, unit: r.pr.unit, unitQty: r.l.qty, factor: r.pr.factor, unitPrice: r.pr.unitPrice, discount: r.discount, gross: r.gross })),
       // nothing paid today = no tender; a part payment is one tender for the amount paid
       tenders: applied > 0 ? [{ method, amount: applied, received: paid, soldAt }] : [],
       // kept with the queued sale so a receipt can be printed while offline
-      receipt: cart.map((l) => ({ name: l.name, qty: l.qty, unitPrice: l.price, gross: Math.round(l.price * l.qty), taxCategory: l.taxCategory })),
+      receipt: priced.rows.map((r) => ({ name: r.l.name, qty: r.pr.baseQty, unitQty: r.l.qty, unit: r.pr.unit, unitPrice: r.pr.unitPrice, discount: r.discount, gross: r.gross, taxCategory: r.l.taxCategory })),
       ...(credit && { credit: true, dueDate: due, customer: { id: customer.id, name: customer.name, phone: customer.phone || '' } }) };
     setLast(toReceipt(sale.saleId, { ...sale, lines: sale.receipt })); setReceived('');
     setFailed('');
     saveQ([...loadQ(), sale]); setPending(loadQ().length);
     setCart([]); setMsg(credit ? 'Invoice recorded ✓' : 'Sale recorded ✓');           // never wait on the network (or URA) at the counter
-    setTerms('now'); setCustomer(null); setDue(dayPlus(7));
+    setTerms('now'); setCustomer(null); setDue(dayPlus(7)); setReason(DISCOUNT_REASONS[0]);
     flush(); setTimeout(() => setMsg(''), 2500);
   }
 
@@ -129,18 +186,45 @@ export default function POS({ biz, branchId = 'main' }) {
         {scanning && <CameraScanner onScan={onCode} />}
         {scanNote && <p className="mt-2 text-sm font-bold">{scanNote}</p>}
         <ul className="mt-3 divide-y">{hits.map((p) => (
-          <li key={p.id}><button onClick={() => add(p)} className="flex w-full justify-between p-3 text-left hover:bg-orange-50"><span><span className="block font-bold">{p.name}</span><span className="text-xs text-gray-500">{left(p)}</span></span><span>UGX {p.price?.toLocaleString()}</span></button></li>))}</ul>
+          <li key={p.id}>
+            <button onClick={() => add(p)} className="flex w-full justify-between p-3 text-left hover:bg-orange-50"><span><span className="block font-bold">{p.name}</span><span className="text-xs text-gray-500">{left(p)}{p.tiers?.length ? ` · wholesale ${describeTiers(p)}` : ''}</span></span><span>UGX {p.price?.toLocaleString()} <span className="text-xs text-gray-500">/ {baseUnit(p)}</span></span></button>
+            {sellUnits(p).length > 1 && <div className="flex flex-wrap gap-2 px-3 pb-2">{sellUnits(p).filter((u) => !u.base).map((u) => (
+              <button key={u.name} type="button" onClick={() => add(p, u.name)} className="rounded-xl border-2 border-orange-200 px-3 py-1 text-xs font-bold hover:bg-orange-50">+ {u.name} · UGX {priceFor(p, u.name, 1).unitPrice.toLocaleString()}</button>))}</div>}
+          </li>))}</ul>
       </section>
       <aside className="rounded-3xl bg-radi-dark p-4 text-white">
         <div className="flex justify-between text-xs"><b>Cart</b><span className={pending ? 'text-radi-orange font-bold' : 'opacity-60'}>{pending ? `${pending} waiting to sync` : navigator.onLine ? 'Online' : 'Offline'}</span></div>
-        <ul className="my-3 space-y-2">{cart.map((l) => (
-          <li key={l.id} className="space-y-1 text-sm">
-            <div className="flex justify-between gap-2"><span>{l.name} <span className="text-xs opacity-60">{left(l)}</span></span><span>UGX {Math.round(l.price * l.qty).toLocaleString()}</span></div>
+        <ul className="my-3 space-y-2">{priced.rows.map((r) => {
+          const l = r.l; const short = !l.components?.length && r.pr.baseQty > (onHand.get(l.id) || 0);
+          return (
+          <li key={l.key} className="space-y-1 text-sm">
+            <div className="flex justify-between gap-2"><span>{l.name} <span className="text-xs opacity-60">{left(l)}</span></span><span>UGX {r.gross.toLocaleString()}</span></div>
+            <p className="text-xs opacity-70">UGX {r.pr.unitPrice.toLocaleString()} per {r.pr.unit}
+              {r.pr.tier && <b className="text-radi-orange"> · wholesale price ({r.pr.tier.minQty}+ {plural(baseUnit(l), r.pr.tier.minQty)})</b>}
+              {r.pr.factor > 1 && ` · ${r.pr.baseQty.toLocaleString()} ${plural(baseUnit(l), r.pr.baseQty)} in total`}</p>
+            {short && <p className="text-xs font-bold text-red-400">Not enough in stock for this quantity</p>}
             <div className="flex items-start justify-between gap-2">
-              <QuantityInput value={l.qty} onChange={(qty) => setQty(l.id, qty)} />
-              <button type="button" onClick={() => remove(l.id)} className="text-xs underline opacity-70">Remove</button>
+              <QuantityInput value={l.qty} onChange={(qty) => setQty(l.key, qty)} units={sellUnits(l).map((u) => u.name)} unit={l.sellUnit} onUnitChange={(u) => setUnit(l.key, u)} />
+              <span className="flex flex-col items-end gap-2">
+                <button type="button" onClick={() => remove(l.key)} className="text-xs underline opacity-70">Remove</button>
+                <button type="button" aria-expanded={openLine === l.key} onClick={() => setOpenLine(openLine === l.key ? null : l.key)} className="text-xs font-bold text-radi-orange underline">{r.own > 0 ? `Discount −${r.own.toLocaleString()}` : 'Discount'}</button>
+              </span>
             </div>
-          </li>))}</ul>
+            {openLine === l.key && <DiscountInput label="Discount on this item" base={r.gross0} value={l.disc} onChange={(d) => setDisc(l.key, d)} />}
+          </li>); })}</ul>
+        {cart.length > 0 && (
+          <div className="mb-3 space-y-2">
+            <button type="button" aria-expanded={billOpen} onClick={() => setBillOpen(!billOpen)} className={`${chip} w-full`}>{priced.bill > 0 ? `Bill discount −UGX ${priced.bill.toLocaleString()}` : 'Buyer is haggling? Discount the whole bill'}</button>
+            {billOpen && <DiscountInput label="Discount on the whole bill" base={priced.afterLines} value={billDisc} onChange={setBillDisc} />}
+            {discountTotal > 0 && (<>
+              <div className="flex justify-between text-sm"><span>Subtotal</span><span>UGX {priced.subtotal.toLocaleString()}</span></div>
+              <div className="flex justify-between text-sm font-bold text-radi-orange"><span>Discount</span><span>−UGX {discountTotal.toLocaleString()}</span></div>
+              <select aria-label="Reason for discount" value={reason} onChange={(e) => setReason(e.target.value)} className="w-full rounded-xl bg-white/10 p-2 text-sm">
+                {DISCOUNT_REASONS.map((x) => <option key={x} value={x} className="text-black">{x}</option>)}</select>
+            </>)}
+            {flags.map((f, i) => <p key={i} className={`text-xs font-bold ${unrestricted ? 'text-amber-300' : 'text-red-400'}`}>{f.text}</p>)}
+            {blocked && <p className="text-xs font-bold text-red-400">Ask the owner or a manager to approve this discount, or reduce it.</p>}
+          </div>)}
         <div className="mb-3 grid grid-cols-3 gap-1">
           {[['now', 'Paid in full'], ['part', 'Part payment'], ['later', 'Pay later']].map(([v, l]) => (
             <button key={v} type="button" aria-pressed={terms === v} onClick={() => chooseTerms(v)} className={`${chip} ${terms === v ? 'bg-radi-orange' : ''}`}>{l}</button>))}
@@ -167,12 +251,13 @@ export default function POS({ biz, branchId = 'main' }) {
                 {change < 0 ? `Short by UGX ${(-change).toLocaleString()}` : enough ? `Change: UGX ${change.toLocaleString()}` : 'Check the amount'}</p>)}
           </div>)}
         {terms === 'later' && cart.length > 0 && <p className="mb-3 text-sm font-bold text-radi-orange">On credit: UGX {total.toLocaleString()}</p>}
-        <button onClick={checkout} disabled={!cart.length || !enough} className="w-full rounded-2xl bg-radi-orange p-3 font-black shadow-orange disabled:opacity-40">
+        <button onClick={checkout} disabled={!cart.length || !enough || blocked} className="w-full rounded-2xl bg-radi-orange p-3 font-black shadow-orange disabled:opacity-40">
           {terms === 'later' ? `Create invoice, UGX ${total.toLocaleString()}` : terms === 'part' ? 'Record part payment' : `Charge UGX ${total.toLocaleString()}`}</button>
         {credit && cart.length > 0 && !customer && <p className="mt-2 text-center text-xs opacity-70">Choose a customer to continue</p>}
         {last && !cart.length && (
           <div className="mt-3 space-y-1 rounded-xl bg-white/10 p-3 text-sm">
-            {last.lines.map((l, i) => <div key={i} className="flex justify-between gap-2"><span>{l.qty} x {l.name}</span><span>{l.gross.toLocaleString()}</span></div>)}
+            {last.lines.map((l, i) => <div key={i} className="flex justify-between gap-2"><span>{describeQty(l)} x {l.name}</span><span>{(l.gross + Number(l.discount || 0)).toLocaleString()}</span></div>)}
+            {last.discount > 0 && <div className="flex justify-between text-radi-orange"><span>Discount</span><span>−{last.discount.toLocaleString()}</span></div>}
             <div className="flex justify-between font-bold"><span>Total</span><span>UGX {last.total.toLocaleString()}</span></div>
             {last.credit ? (<>
               {last.paid > 0 && <div className="flex justify-between"><span>Paid now</span><span>UGX {last.paid.toLocaleString()}</span></div>}

@@ -1,10 +1,10 @@
-// PDF exports. Uses your existing branded print-to-PDF helper (logo, header, footer): choose "Save as PDF" in the print window.
+// PDF exports. Uses the branded RadiExpense PDF helper (logo header, tables, footer) and downloads the file.
 // If your pdf.js lives in another folder (e.g. src/utils), change this one import.
 import { printPdf } from './pdf.js';
 import { CHART } from './booksLedger.js';
 import { chipText } from './loanTerms.js';
 
-const f = (n) => (n < 0 ? `(${Math.round(-n).toLocaleString()})` : Math.round(n).toLocaleString());
+const f = (n) => (n < 0 ? `(${Math.round(-n).toLocaleString()})` : Math.round(n || 0).toLocaleString());
 const B = '\u00a0';                                             // blank cell (the helper prints "—" for empty values)
 const sub = (biz, range) => `${biz.owner?.businessName || ''} · ${new Date(range.from).toLocaleDateString('en-UG', { dateStyle: 'medium' })} to ${new Date(range.to).toLocaleDateString('en-UG', { dateStyle: 'medium' })} · amounts in UGX`;
 const asAt = (biz, range) => `${biz.owner?.businessName || ''} · as at ${new Date(range.to).toLocaleDateString('en-UG', { dateStyle: 'long' })} · amounts in UGX`;
@@ -14,7 +14,7 @@ export const exportPnl = (biz, range, p) => printPdf({ title: 'Profit & Loss', s
   ['COST OF GOODS SOLD', B], ['Cost of goods sold', f(p.cogs)], ['GROSS PROFIT', `${f(p.grossProfit)}  (${p.grossMargin.toFixed(1)}%)`],
   ['OPERATING EXPENSES', B], ...p.opex.map((o) => [o.name, f(o.amount)]), ['Total operating expenses', f(p.opexTotal)],
   ['OTHER', B], ['Stock write-offs & damaged returns', f(p.shrinkage)], ['Till over/short', f(p.cashShort)], ['Loan interest', f(p.interest)],
-  ['NET PROFIT', `${f(p.net)}  (${p.netMargin.toFixed(1)}%)`]] });
+  [p.net >= 0 ? 'NET PROFIT' : 'NET LOSS', `${f(p.net)}  (${p.netMargin.toFixed(1)}%)`]] });
 
 export const exportBalanceSheet = (biz, range, b) => printPdf({ title: 'Balance Sheet', subtitle: asAt(biz, range), headers: ['Account', 'UGX'], rows: [
   ['ASSETS', B], ...b.assets.map((r) => [`${r.code} ${r.name}`, f(r.amount)]), ['Total assets', f(b.totalAssets)],

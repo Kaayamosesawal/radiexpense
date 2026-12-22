@@ -4,6 +4,7 @@ import { db } from '../../firebase/config.js';
 import { ugx, useLive } from '../../hooks/useLive.js';
 import { DAY, rankBestSellers, startOfToday } from '../../lib/inventoryAnalytics.js';
 import { Alert, Chip, inputCls } from '../../components/ui.jsx';
+import { formatStock } from '../../lib/pricing.js';
 
 const LIMIT = 3000;
 const ABC = { A: 'green', B: 'amber', C: 'gray' };
@@ -49,12 +50,12 @@ export default function BestSellers({ biz, products, stock }) {
           </tbody>
         </table>
       </div>
-      <p className="text-xs text-gray-500">Class A items make up the first 80% of your {by === 'revenue' ? 'revenue' : 'units sold'}: never let them run out. B is the next 15%, C is the long tail.</p>
+      <p className="text-xs text-gray-500">Units are counted in each item's base unit (pieces, kg…), so boxes, sacks and packets add up correctly. Class A items make up the first 80% of your {by === 'revenue' ? 'revenue' : 'units sold'}: never let them run out. B is the next 15%, C is the long tail.</p>
 
       {dead.length > 0 && (
         <div className="rounded-3xl bg-white p-4 shadow-premium">
           <h3 className="font-black">Not selling in this period</h3><p className="mb-2 text-xs text-gray-500">In stock but zero sales. Cash tied up, biggest first.</p>
-          <ul className="divide-y text-sm">{dead.map((r) => <li key={r.p.id} className="flex justify-between py-2"><span>{r.p.name}</span><span className="text-gray-600">{r.n} {r.p.unit} · <b>{ugx(r.value)}</b></span></li>)}</ul>
+          <ul className="divide-y text-sm">{dead.map((r) => <li key={r.p.id} className="flex justify-between py-2"><span>{r.p.name}</span><span className="text-gray-600">{formatStock(r.p, r.n)} · <b>{ugx(r.value)}</b></span></li>)}</ul>
         </div>)}
     </div>);
 }

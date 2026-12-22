@@ -3,16 +3,23 @@ import * as XLSX from 'xlsx';
 import { importProducts } from '../../lib/store.js';
 import { toIsoDate } from '../../lib/inventoryAnalytics.js';
 import { BUSINESS_TYPES, IMPORT_COLUMNS, mapHeaders } from '../../../shared/tiers.js';
+import { cleanTiers, cleanUnits, parseTiersText, parseUnitsText } from '../../lib/pricing.js';
 
 export function downloadTemplate(businessType = 'retail') {
   const bt = BUSINESS_TYPES[businessType];
   const head = [...IMPORT_COLUMNS.map((c) => c.aliases[0]), ...bt.fields];   // preset extras become custom fields
   const ws = XLSX.utils.aoa_to_sheet([head]);
-  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Inventory');
+  const help = XLSX.utils.aoa_to_sheet([
+    ['Column', 'How to fill it', 'Example'],
+    ['unit', 'The smallest unit you count stock in (pc, kg, bottle). Opening stock, reorder level, selling price and cost price are all per this unit.', 'pc'],
+    ['selling units', 'Bigger units you sell or buy in: name=pieces in one, with an optional price after @. Separate several with ;', 'box=24@48000; sack=50'],
+    ['wholesale prices', 'quantity=price each. From that many of the smallest unit, each one costs the lower price. Separate several with ;', '12=1800; 100=1700'],
+  ]);
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Inventory'); XLSX.utils.book_append_sheet(wb, help, 'How to fill');
   XLSX.writeFile(wb, `radiexpense-${businessType}-template.xlsx`);
 }
 
-const LABEL = { name: 'Item name', sku: 'SKU', barcode: 'Barcode', category: 'Category', unit: 'Unit', price: 'Selling price', cost: 'Cost price', qty: 'Opening stock', reorderLevel: 'Reorder level', taxCategory: 'Tax', batch: 'Batch no.', expiry: 'Expiry date' };
+const LABEL = { name: 'Item name', sku: 'SKU', barcode: 'Barcode', category: 'Category', unit: 'Unit', price: 'Selling price', cost: 'Cost price', qty: 'Opening stock', reorderLevel: 'Reorder level', taxCategory: 'Tax', batch: 'Batch no.', expiry: 'Expiry date', units: 'Selling units', tiers: 'Wholesale prices' };
 
 export default function ImportInventory({ biz, businessType = 'retail', onDone }) {
   const [rows, setRows] = useState([]); const [mapping, setMapping] = useState({}); const [sheet, setSheet] = useState('');
@@ -47,6 +54,11 @@ export default function ImportInventory({ biz, businessType = 'retail', onDone }
   const norm = (v) => (v instanceof Date ? toIsoDate(v) : v);                           // Dates → plain text for the importer
   const clean = () => rows.map((r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, norm(v)])));
   const customCount = targets.filter((t) => t === 'custom').length;
+  // Selling units / wholesale prices are text like "box=24@48000; sack=50" and "12=1800; 100=1700"; check we can read them before importing
+  const unitsHeader = Object.keys(mapping).find((h) => mapping[h] === 'units'), tiersHeader = Object.keys(mapping).find((h) => mapping[h] === 'tiers');
+  const readable = (r) => ({ u: unitsHeader ? cleanUnits(parseUnitsText(r[unitsHeader])).length : 0, t: tiersHeader ? cleanTiers(parseTiersText(r[tiersHeader])).length : 0 });
+  const unread = rows.filter((r) => { const k = readable(r); return (unitsHeader && String(r[unitsHeader]).trim() && !k.u) || (tiersHeader && String(r[tiersHeader]).trim() && !k.t); }).length;
+  const withUnits = rows.filter((r) => { const k = readable(r); return k.u || k.t; }).length;
 
   async function submit() {
     setBusy(true); setError('');
@@ -76,6 +88,8 @@ export default function ImportInventory({ biz, businessType = 'retail', onDone }
         </div>
         {missing.length > 0 && <p className="text-sm font-bold text-red-600">Choose a column for: {missing.map((k) => LABEL[k]).join(', ')}</p>}
         {dupes.length > 0 && <p className="text-sm font-bold text-red-600">Two columns are set to “{LABEL[dupes[0]]}”. Pick one and set the other to Custom or Ignore.</p>}
+        {unread > 0 && <p className="text-sm font-bold text-amber-700">{unread} row(s) have selling units or wholesale prices we couldn’t read, so those will be skipped. Use the form box=24@48000; sack=50 and 12=1800; 100=1700.</p>}
+        {withUnits > 0 && <p className="text-sm text-green-700">{withUnits} item(s) will be set up with selling units or wholesale prices.</p>}
         {badDates > 0 && <p className="text-sm font-bold text-amber-700">{badDates} expiry date(s) couldn’t be read, so those items will be saved without an expiry. Use dates like 31/12/2026.</p>}
         <div className="overflow-x-auto"><table className="w-full text-left text-xs">
           <thead><tr>{Object.keys(rows[0]).map((h) => <th key={h} className="p-2 font-black">{h}<span className="block font-normal text-gray-400">{mapping[h] === 'custom' ? 'custom' : mapping[h] === 'ignore' ? 'ignored' : LABEL[mapping[h]]}</span></th>)}</tr></thead>

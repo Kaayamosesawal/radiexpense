@@ -2,7 +2,9 @@ import { useRef, useState } from 'react';
 import Barcode from 'react-barcode';
 import { downloadLabelSheet } from './labelSheet.js';
 
-export default function BarcodeLabel({ name, price, barcode }) {
+// `unit` (optional): print a label for a box, sack or packet barcode, e.g. unit="box" prints "Sugar (box)".
+export default function BarcodeLabel({ name: itemName, unit, price, barcode }) {
+  const name = unit ? `${itemName} (${unit})` : itemName;
   const label = useRef(null);
   const [copies, setCopies] = useState(1);
 

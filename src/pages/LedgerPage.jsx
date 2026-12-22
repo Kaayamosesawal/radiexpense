@@ -13,7 +13,7 @@ import Loans from '../features/books/Loans.jsx';
 import { Alert, inputCls } from '../components/ui.jsx';
 
 // Which tabs need the shared period + journal data (the rest load their own).
-const TABS = [['overview', 'Overview', true], ['journal', 'Journal', true], ['reports', 'Reports', true], ['tax', 'Tax & EFRIS', true], ['expenses', 'Expenses', true], ['budget', 'Budget'], ['savings', 'Savings'], ['loans', 'Loans']];
+const TABS = [['overview', 'Overview', true], ['journal', 'Journal'], ['reports', 'Reports', true], ['tax', 'Tax & EFRIS', true], ['expenses', 'Expenses', true], ['budget', 'Budget'], ['savings', 'Savings'], ['loans', 'Loans']];
 
 export default function LedgerPage() {
   const biz = useBusiness(); const [tab, setTab] = useState('overview'); const [kind, setKind] = useState('month');
@@ -26,7 +26,8 @@ export default function LedgerPage() {
       <ProGate title="Business books & accounting" points={['Automatic double-entry from every sale, restock and stock adjustment', 'Profit & Loss, balance sheet, trial balance and cash flow, exportable to PDF', 'VAT summary and EFRIS fiscalisation for businesses that qualify', 'Expenses, budgets, savings goals and loan tracking in one place']} />
       <p className="text-center text-xs text-gray-500">Your sales and stock are still being recorded in the books on the Free plan. Upgrading unlocks them instantly.</p></div>);
 
-  const shared = { biz, books, range };
+  const period = PERIODS.find(([k]) => k === kind)?.[1];   // label shown on the printed statements
+  const shared = { biz, books, range, period };
   return (
     <div className="space-y-4 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2"><h1 className="text-xl font-black">Books</h1>

@@ -31,6 +31,7 @@
     "node-cron": "^4.6.0",
     "package-lock.json": "^1.0.0",
     "package.json": "^2.0.1",
+    "pdfkit": "^0.21.0",
     "push": "^0.1.0",
     "qrcode": "^1.5.4",
     "react": "^18.2.0",

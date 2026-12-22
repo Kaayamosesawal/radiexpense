@@ -5,6 +5,7 @@ import { can, mapHeaders, normaliseTax } from '../../shared/tiers.js';
 import * as L from '../../shared/ledger.js';
 import { efrisJob } from '../../shared/efrisJob.js';
 import { toIsoDate } from './inventoryAnalytics.js';
+import { STAFF_DISCOUNT_LIMIT_PCT, cleanTiers, cleanUnits, parseTiersText, parseUnitsText, priceFor, sellUnits } from './pricing.js';
 
 const err = (status, message) => Object.assign(new Error(message), { status });
 const need = (biz, perm) => { if (!can(biz.role, perm)) throw err(403, `Your role (${biz.role}) cannot ${perm}`); };
@@ -35,6 +36,11 @@ export async function saveProduct(biz, b) {
   const custom = Object.fromEntries(Object.entries(b.custom || {}).slice(0, 20).map(([k, v]) => [String(k).slice(0, 40), String(v).slice(0, 200)]));
   const data = { uid, name, sku: String(b.sku || '').trim(), barcode: String(b.barcode || '').trim(), category: String(b.category || '').trim(),
     unit: String(b.unit || 'pc').trim(), price, cost, taxCategory, reorderLevel: Number(b.reorderLevel || 0), custom, updatedAt: Date.now() };
+
+  // Boxes / sacks / packets and wholesale prices. Left alone when the form doesn't send them, so saving from an older form can't wipe them.
+  if (b.units !== undefined) data.units = cleanUnits(b.units);
+  if (b.tiers !== undefined) data.tiers = cleanTiers(b.tiers);
+  if (data.units?.some((u) => u.name.toLowerCase() === data.unit.toLowerCase())) throw err(400, `A selling unit can't be called "${data.unit}": that is already the unit stock is counted in`);
 
   if (b.id) { await updateDoc(ref('products', b.id), data); return { id: b.id, created: false }; }
 
@@ -77,6 +83,9 @@ export async function importProducts(biz, { rows, mapping, branchId = 'main', de
     }
     ['price', 'cost', 'qty', 'reorderLevel'].forEach((k) => { if (r[k] != null) r[k] = Number(String(r[k]).replace(/[, ]/g, '')); });
     if (!r.name) return errors.push({ row: i + 2, error: 'Missing name' });
+    // "box=24@48000; sack=50" and "12=1800; 100=1700". Cells we can't read are dropped (the import screen warns about them).
+    if (r.units != null) { r.units = cleanUnits(parseUnitsText(r.units)); if (!r.units.length) delete r.units; }
+    if (r.tiers != null) { r.tiers = cleanTiers(parseTiersText(r.tiers)); if (!r.tiers.length) delete r.tiers; }
     r.name = String(r.name).trim();
     if (!(r.price >= 0)) return errors.push({ row: i + 2, error: 'Missing or invalid price' });
     r.taxCategory = normaliseTax(r.taxCategory, defaultTax);
@@ -125,7 +134,7 @@ export async function importProducts(biz, { rows, mapping, branchId = 'main', de
  * `tenders` is money actually received. A part-paid or unpaid sale is a CREDIT sale: it needs `credit: true`, a `customer`
  * and a `dueDate`, and the unpaid rest is booked to receivables here (the client never sends a 'credit' tender).
  */
-export async function recordSale(biz, { saleId, branchId = 'main', lines, tenders, soldAt, credit = false, customer = null, dueDate = null }) {
+export async function recordSale(biz, { saleId, branchId = 'main', lines, tenders, soldAt, credit = false, customer = null, dueDate = null, discountReason = '' }) {
   need(biz, 'sell');
   if (!saleId || !lines?.length || !tenders) throw err(400, 'saleId, lines and tenders are required');
   if (tenders.some((t) => t.method === 'credit' || !(t.amount >= 0))) throw err(400, 'Invalid payment');
@@ -144,16 +153,38 @@ export async function recordSale(biz, { saleId, branchId = 'main', lines, tender
     const ids = [...wanted.keys()];
     const stockSnaps = await Promise.all(ids.map((pid) => tx.get(ref('stock', sid(branchId, pid)))));
 
-    let net = 0, vat = 0, total = 0, cogs = 0;
+    let net = 0, vat = 0, total = 0, cogs = 0, subtotal = 0;
     const saleLines = lines.map((l, i) => {
       if (!(l.qty > 0)) throw err(400, 'Quantity must be positive');
       const p = prods[i];
-      const overridden = l.unitPrice != null && l.unitPrice !== p.price;
-      if (overridden && !can(biz.role, 'override_price')) throw err(403, 'Price override not allowed for your role');
-      const unit = overridden ? l.unitPrice : p.price;
-      const gross = L.r0(unit * l.qty), s = L.splitVat(gross, p.taxCategory);
-      net += s.net; vat += s.vat; total += gross;
-      return { productId: p.id, name: p.name, qty: l.qty, unitPrice: unit, gross, net: s.net, vat: s.vat, taxCategory: p.taxCategory || 'standard', overridden };
+      let unit = null, unitQty = null, factor = 1, unitPrice, list, discount = 0, overridden = false;
+      if (l.unit) {
+        // Sold by the box, sack, packet or piece. qty is in the BASE unit (stock is kept in that); unit + unitQty say what was sold.
+        // The price is worked out here from the product (unit price, then any wholesale tier), never taken from the client.
+        const u = sellUnits(p).find((x) => x.name.toLowerCase() === String(l.unit).toLowerCase());
+        if (!u) throw err(400, `${p.name} is not sold by the ${l.unit}`);
+        unitQty = Number(l.unitQty); factor = u.factor; unit = u.name;
+        if (!(unitQty > 0) || (factor > 1 && !Number.isInteger(unitQty)) || Math.abs(r3(unitQty * factor) - l.qty) > 0.0005) throw err(400, `Quantity for ${p.name} does not match its unit`);
+        unitPrice = priceFor(p, unit, unitQty).unitPrice;
+        list = L.r0(unitPrice * unitQty);
+        // Haggled discount (a line's own discount plus its share of any bill discount). Owners and managers (override_price) may give any amount.
+        // Everyone else: up to STAFF_DISCOUNT_LIMIT_PCT off and never below cost.
+        discount = L.r0(Number(l.discount) || 0);
+        if (!(discount >= 0) || discount > list) throw err(400, `Invalid discount on ${p.name}`);
+        if (discount > 0) {
+          if (can(biz.role, 'override_price')) overridden = true;
+          else if ((discount / list) * 100 > STAFF_DISCOUNT_LIMIT_PCT + 0.01 || list - discount < L.r0((p.cost || 0) * l.qty)) throw err(400, `This discount on ${p.name} needs the owner or a manager`);
+        }
+      } else {
+        // Older queued sales: base unit only, optional price override.
+        overridden = l.unitPrice != null && l.unitPrice !== p.price;
+        if (overridden && !can(biz.role, 'override_price')) throw err(403, 'Price override not allowed for your role');
+        unitPrice = overridden ? l.unitPrice : p.price;
+        list = L.r0(unitPrice * l.qty);
+      }
+      const gross = list - discount, s = L.splitVat(gross, p.taxCategory);   // VAT is worked out on what the customer really pays
+      net += s.net; vat += s.vat; total += gross; subtotal += list;
+      return { productId: p.id, name: p.name, qty: l.qty, ...(unit && { unit, unitQty, factor }), unitPrice, discount, gross, net: s.net, vat: s.vat, taxCategory: p.taxCategory || 'standard', overridden };
     });
 
     const writes = ids.map((pid, i) => {
@@ -174,7 +205,9 @@ export async function recordSale(biz, { saleId, branchId = 'main', lines, tender
     // Dr cash/MoMo for what was paid, Dr receivables for the rest; Cr revenue + VAT as usual
     const je = L.saleEntry({ uid, branchId, saleId, tenders: owed > 0 ? [...tenders, { method: 'credit', amount: owed }] : tenders, net, vat, cogs, actor: { uid: biz.uid } });
     const now = Date.now();
+    const discountTotal = subtotal - total;
     const sale = { uid, branchId, cashierUid: biz.uid, lines: saleLines, net, vat, total, cogs, tenders,
+      ...(discountTotal > 0 && { subtotal, discount: discountTotal, discountReason: String(discountReason || '').slice(0, 60) }),
       journalId: je.id, fiscalStatus: efrisOn(biz) ? 'PENDING' : 'NOT_ENABLED', createdAt: now, soldAt: Math.min(Number(soldAt) || now, now),
       paid: paidNow, balance: owed, status: owed === 0 ? 'PAID' : paidNow > 0 ? 'PARTIAL' : 'UNPAID',
       ...(owed > 0 && { credit: true, dueDate, customer: { id: String(customer.id).slice(0, 100), name: String(customer.name).trim().slice(0, 80), phone: String(customer.phone || '').slice(0, 30) } }) };
@@ -186,8 +219,12 @@ export async function recordSale(biz, { saleId, branchId = 'main', lines, tender
       tx.set(ref('stockMovements', `${saleId}_${i}`), { uid, branchId, productId: w.pid, type: 'SALE', qty: -w.q, value: w.cost, refId: saleId, createdAt: Date.now() });
     });
     saleLines.filter((l) => l.overridden).forEach((l, i) => tx.set(ref('auditLogs', `${saleId}_ovr${i}`),
-      { uid, actor: biz.uid, action: 'PRICE_OVERRIDE', productId: l.productId, price: l.unitPrice, at: Date.now(), createdAt: Date.now() }));
-    if (efrisOn(biz)) { const j = efrisJob({ uid, type: 'INVOICE', refId: saleId, payload: { sale } }); tx.set(ref('efrisQueue', j.id), j); }
+      { uid, actor: biz.uid, action: l.discount > 0 ? 'DISCOUNT' : 'PRICE_OVERRIDE', productId: l.productId, price: l.unitPrice, ...(l.discount > 0 && { discount: l.discount, reason: String(discountReason || '').slice(0, 60) }), at: Date.now(), createdAt: Date.now() }));
+    if (efrisOn(biz)) {
+      // The tax authority needs qty x price = amount. Lines are in base units with the price after any discount, so send the effective price per base unit.
+      const fiscal = { ...sale, lines: saleLines.map((l) => ({ ...l, unitPrice: l.discount > 0 || l.unit ? Math.round((l.gross / l.qty) * 10000) / 10000 : l.unitPrice })) };
+      const j = efrisJob({ uid, type: 'INVOICE', refId: saleId, payload: { sale: fiscal } }); tx.set(ref('efrisQueue', j.id), j);
+    }
     return { duplicate: false, sale: { id: saleId, ...sale } };
   });
 }
@@ -266,7 +303,8 @@ export async function receiveGoods(biz, { grnId, branchId = 'main', lines, suppl
     let total = 0;
     lines.forEach((l, i) => {
       const st = snaps[i].exists() ? snaps[i].data() : { qty: 0, avgCost: 0, batches: [] };
-      const value = L.r0(l.qty * l.unitCost); total += value;
+      // Received by the box? Cost it as boxes x cost per box, so the total is exactly what the supplier charged (unitCost per piece is rounded).
+      const value = l.unitQty > 0 && l.unitCostPerUnit != null ? L.r0(l.unitQty * l.unitCostPerUnit) : L.r0(l.qty * l.unitCost); total += value;
       const qty = st.qty + l.qty;
       const avgCost = qty ? (st.qty * st.avgCost + value) / qty : l.unitCost;     // weighted average
       const batches = l.batch || l.expiry ? [...(st.batches || []), { batch: l.batch || '', expiry: l.expiry || null, qty: l.qty }] : st.batches || [];
@@ -282,7 +320,7 @@ export async function receiveGoods(biz, { grnId, branchId = 'main', lines, suppl
       tx.set(je, { ...(owed > 0 ? purchaseEntry(base, total, paidNow) : base), createdAt: Date.now() });
       tx.set(ref('purchases', grnId), { uid, branchId, supplier: who, method, dueDate: dueDate || null, total, paid: paidNow, balance: owed,
         status: owed === 0 ? 'PAID' : paidNow > 0 ? 'PARTIAL' : 'UNPAID',
-        lines: lines.map((l) => ({ productId: l.productId, name: String(l.name || '').slice(0, 120), qty: l.qty, unitCost: l.unitCost })), createdAt: Date.now() });
+        lines: lines.map((l) => ({ productId: l.productId, name: String(l.name || '').slice(0, 120), qty: l.qty, unitCost: l.unitCost, ...(l.unit && l.unitQty > 0 && { unit: String(l.unit).slice(0, 30), unitQty: Number(l.unitQty) }) })), createdAt: Date.now() });
     }
     if (efrisOn(biz)) { const j = efrisJob({ uid, type: 'STOCK_IN', refId: grnId, payload: { lines, branchId } }); tx.set(ref('efrisQueue', j.id), j); }
     return { duplicate: false, total, paid: paidNow, owed };
@@ -357,7 +395,7 @@ export async function returnSale(biz, { returnId, saleId, lines, restock = true,
     lines.forEach((l, i) => {
       const sl = s.lines.find((x) => x.productId === l.productId);
       if (!sl || !(l.qty > 0) || r3(asked.get(l.productId) + (already.get(l.productId) || 0)) > sl.qty) throw err(400, 'Return exceeds quantity sold');
-      const sp = L.splitVat(L.r0(sl.unitPrice * l.qty), sl.taxCategory);
+      const sp = L.splitVat(L.r0((sl.gross * l.qty) / sl.qty), sl.taxCategory);   // l.qty is in base units; gross is after any discount
       net += sp.net; vat += sp.vat;
       const st = snaps[i].exists() ? snaps[i].data() : { qty: 0, avgCost: 0 };
       const cost = L.r0(l.qty * (st.avgCost || 0)); cogs += cost;

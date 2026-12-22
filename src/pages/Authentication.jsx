@@ -145,7 +145,7 @@ export default function Authentication() {
   return (
     <div className="mx-auto max-w-xl p-4">
       <div className="space-y-4 rounded-3xl bg-white p-5 shadow-premium">
-        <Logo title={needsVerify ? 'Verify your email' : orphan ? 'Finish setting up' : 'Track smarter. Sell faster.'} />
+        <Logo title={needsVerify ? 'Verify your email' : orphan ? 'Finish setting up' : 'POS and Inventory SaaS'} />
         {needsVerify && <VerifyEmail user={user} />}
         {orphan && <RegisterForm existingUser={user} onSubmitting={setSubmitting} />}
         {!needsVerify && !orphan && (<>
