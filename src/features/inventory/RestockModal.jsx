@@ -26,6 +26,7 @@ export default function RestockModal({ biz, products, info, productId, onClose, 
   const [unit, setUnit] = useState(first ? baseUnit(first) : '');   // the unit the goods arrive in
   const [cost, setCost] = useState(first?.cost ? String(first.cost) : '');
   const [batch, setBatch] = useState('');
+  const [extra, setExtra] = useState('');   // transport, duty, offloading
   const [expiry, setExpiry] = useState('');
   const [supplier, setSupplier] = useState('');
   const [mode, setMode] = useState('full');          // full | part | none
@@ -41,7 +42,8 @@ export default function RestockModal({ biz, products, info, productId, onClose, 
   const q = Number(qty) || 0, c = Number(cost) || 0;           // q and c are in the chosen unit (boxes, sacks, pcs)
   const U = p ? unitDef(p, unit) : { name: '', factor: 1 };
   const baseQ = Math.round(q * U.factor * 1000) / 1000;        // the same goods in the base unit
-  const total = Math.round(q * c), newN = Math.round((cur.n + baseQ) * 1000) / 1000, newValue = Math.round(cur.value + total);
+  const landed = mode === 'full' ? Math.round(Number(extra) || 0) : 0;   // only when paid now, so it is never booked as owed to the supplier
+  const total = Math.round(q * c) + landed, newN = Math.round((cur.n + baseQ) * 1000) / 1000, newValue = Math.round(cur.value + total);
   const paid = mode === 'full' ? total : mode === 'none' ? 0 : Math.min(Math.round(Number(paidAmt) || 0), total);
   const owed = total - paid;
 
@@ -58,7 +60,7 @@ export default function RestockModal({ biz, products, info, productId, onClose, 
     setBusy(true);
     try {
       const res = await receiveGoods(biz, { grnId: grnId.current, supplier, paid, method, dueDate: owed > 0 ? due || null : null,
-        lines: [{ productId: p.id, name: p.name, qty: baseQ, unitCost: Math.round((c / U.factor) * 10000) / 10000, unit: U.name, unitQty: q, unitCostPerUnit: c, ...(biz.isPro && { batch: batch.trim(), expiry: toIsoDate(expiry) }) }] });
+        lines: [{ productId: p.id, name: p.name, qty: baseQ, unitCost: Math.round(((q * c + landed) / baseQ) * 10000) / 10000, unit: U.name, unitQty: q, unitCostPerUnit: (q * c + landed) / q, ...(biz.isPro && { batch: batch.trim(), expiry: toIsoDate(expiry) }) }] });
       onDone(res.duplicate ? 'This restock was already recorded.'
         : `Restocked ${p.name}: +${q} ${plural(U.name, q)}${U.factor > 1 ? ` (${baseQ} ${plural(baseUnit(p), baseQ)})` : ''}. Now ${formatStock(p, newN)} in stock.${res.owed > 0 ? ` You owe ${supplier.trim()} ${ugx(res.owed)}.` : ''}`);
     } catch (x) { setError(x.message); setBusy(false); }
@@ -75,6 +77,7 @@ export default function RestockModal({ biz, products, info, productId, onClose, 
             {sellUnits(p).map((u) => <option key={u.name} value={u.name}>{u.name}{u.base ? '' : ` (${u.factor} ${plural(baseUnit(p), u.factor)})`}</option>)}</select></Field>)}
         <Field label={`Quantity received${U.name ? ` (${plural(U.name)})` : ''}`} required><input className={inputCls} type="number" min="0" step={U.factor > 1 ? '1' : 'any'} required autoFocus value={qty} onChange={(e) => setQty(e.target.value)} /></Field>
         <Field label={`Cost price per ${U.name || 'unit'} (UGX)`} required><input className={inputCls} type="number" min="0" step="any" required value={cost} onChange={(e) => setCost(e.target.value)} /></Field>
+        {mode === 'full' && <Field label="Transport, duty and other costs (UGX)" className="sm:col-span-2"><input className={inputCls} type="number" min="0" value={extra} onChange={(e) => setExtra(e.target.value)} /></Field>}
         {biz.isPro && <Field label="Batch no. (optional)"><input className={inputCls} value={batch} onChange={(e) => setBatch(e.target.value)} /></Field>}
         {biz.isPro && <Field label="Expiry date (optional)"><input className={inputCls} type="date" value={expiry} onChange={(e) => setExpiry(e.target.value)} /></Field>}
 
@@ -90,7 +93,7 @@ export default function RestockModal({ biz, products, info, productId, onClose, 
         {owed > 0 && <Field label="Promise to pay by (optional)"><input className={inputCls} type="date" value={due} onChange={(e) => setDue(e.target.value)} /></Field>}
 
         <div className="rounded-2xl bg-orange-50 p-3 text-sm sm:col-span-2">
-          {U.factor > 1 && q > 0 && <div className="flex justify-between"><span className="text-gray-600">Adds</span><b>{baseQ} {plural(baseUnit(p), baseQ)} · UGX {Math.round(c / U.factor).toLocaleString()} each</b></div>}
+          {U.factor > 1 && q > 0 && <div className="flex justify-between"><span className="text-gray-600">Adds</span><b>{baseQ} {plural(baseUnit(p), baseQ)} · UGX {Math.round(total / baseQ).toLocaleString()} each</b></div>}
           <div className="flex justify-between"><span className="text-gray-600">In stock</span><b>{p ? `${formatStock(p, cur.n)} → ${formatStock(p, newN)}` : ''}</b></div>
           <div className="flex justify-between"><span className="text-gray-600">Stock value</span><b>{ugx(cur.value)} → {ugx(newValue)}</b></div>
           <div className="flex justify-between"><span className="text-gray-600">This batch costs</span><b>{ugx(total)}</b></div>

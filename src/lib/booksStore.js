@@ -3,6 +3,7 @@
 import { collection, doc, runTransaction, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
 import { db } from '../firebase/config.js';
 import { can } from '../../shared/tiers.js';
+import * as L from '../../shared/ledger.js';
 import * as B from './booksLedger.js';
 import { FREQS, METHODS, RATE_PERIODS, annualRatePct, buildTerms, perYearOf, suggestSplit } from './loanTerms.js';
 
@@ -13,13 +14,14 @@ const money = (v, label = 'Amount') => { const n = Math.round(Number(v)); if (!(
 const dateMs = (iso) => { if (!iso) return Date.now(); const t = new Date(`${iso}T12:00:00`).getTime(); if (isNaN(t)) throw err(400, 'Enter a valid date.'); if (t > Date.now() + 864e5) throw err(400, 'The date cannot be in the future.'); return t; };
 const post = (w, je, at = Date.now()) => w.set(ref('journalEntries', je.id), { ...je, createdAt: at });
 const actor = (biz) => ({ uid: biz.uid });
+const open = (biz, at) => { if (at <= (biz.owner?.booksLockedTo || 0)) throw err(400, 'That date is in a locked period.'); return at; };
 
 /** Expense. `vat` = input VAT included in `amount`. `efrisInvoiceNo` = supplier's e-invoice number (URA disallows the income-tax deduction without one when the supplier must use EFRIS). */
 export async function recordExpense(biz, f) {
   need(biz); const uid = biz.ownerUid, amount = money(f.amount), vat = Math.round(Number(f.vat || 0));
   if (vat < 0 || vat >= amount) throw err(400, 'VAT must be less than the amount.');
   if (vat > 0 && !String(f.efrisInvoiceNo || '').trim()) throw err(400, 'Input VAT can only be claimed with the supplier’s EFRIS invoice number.');
-  const category = B.EXPENSE_CATEGORIES.includes(f.category) ? f.category : 'Other', at = dateMs(f.date), e = ref('expenses'), w = writeBatch(db);
+  const category = B.EXPENSE_CATEGORIES.includes(f.category) ? f.category : 'Other', at = open(biz, dateMs(f.date)), e = ref('expenses'), w = writeBatch(db);
   const je = B.expenseJournal({ uid, expId: e.id, amount, vat, category, method: f.method, actor: actor(biz) });
   w.set(e, { uid, date: at, amount, vat, category, note: String(f.note || '').trim().slice(0, 200), supplier: String(f.supplier || '').trim().slice(0, 80), method: f.method || 'cash',
     efrisInvoiceNo: String(f.efrisInvoiceNo || '').trim().slice(0, 40), journalId: je.id, createdBy: biz.uid, createdAt: Date.now() });
@@ -28,7 +30,7 @@ export async function recordExpense(biz, f) {
 
 /** Pays down what you owe suppliers (goods received on credit sit in Accounts Payable until paid). */
 export async function paySupplier(biz, { amount, method = 'cash', date }) {
-  need(biz); const a = money(amount), at = dateMs(date), id = `pay_${Date.now()}`, w = writeBatch(db);
+  need(biz); const a = money(amount), at = open(biz, dateMs(date)), id = `pay_${Date.now()}`, w = writeBatch(db);
   post(w, B.supplierPaymentJournal({ uid: biz.ownerUid, payId: id, amount: a, method, actor: actor(biz) }), at); await w.commit(); return { id };
 }
 
@@ -75,7 +77,7 @@ export async function createLoan(biz, f) {
   const lender = String(f.lender || '').trim(); if (lender.length < 2) throw err(400, 'Who lent you the money?');
   const terms = buildTerms({ interestMethod, principal, ratePct, ratePeriod, repayments, frequency, totalRepay });
   const months = Math.max(1, Math.ceil((repayments * 12) / perYearOf(frequency)));
-  const startAt = dateMs(f.startDate), method = f.method || 'bank', l = ref('loans'), w = writeBatch(db);
+  const startAt = open(biz, dateMs(f.startDate)), method = f.method || 'bank', l = ref('loans'), w = writeBatch(db);
   w.set(l, { uid, lender, principal, interestMethod, ratePct, ratePeriod, repayments, frequency, months, fee, totalRepay: terms.totalRepay, totalInterest: terms.totalInterest, periodicInterest: terms.periodicInterest,
     installment: terms.installment, startAt, date: startAt, balance: principal, lastPaymentAt: startAt, interestPaid: 0, principalPaid: 0, status: 'active', payments: [], createdAt: Date.now() });
   post(w, B.loanDrawJournal({ uid, loanId: l.id, amount: principal, method, lender, actor: actor(biz) }), startAt);
@@ -112,3 +114,13 @@ export async function repayLoan(biz, { loanId, amount, method = 'bank', principa
 
 /** Self-declared tax profile (VAT-registered? designated EFRIS sector?). Drives the EFRIS eligibility check. */
 export const saveTaxProfile = (biz, { vatRegistered, designatedSector }) => { if (biz.role !== 'owner') throw err(403, 'Only the owner can change tax settings.'); return updateDoc(ref('users', biz.ownerUid), { vatRegistered: !!vatRegistered, efrisSector: !!designatedSector }); };
+
+// ── Adjustments and period lock ─────────────────────────────────────────────
+export async function postManualJournal(biz, f) {
+  need(biz); const amount = money(f.amount), at = open(biz, dateMs(f.date)), description = String(f.description || '').trim().slice(0, 200);
+  if (!B.MANUAL_ACCOUNTS.includes(f.debit) || !B.MANUAL_ACCOUNTS.includes(f.credit) || f.debit === f.credit) throw err(400, 'Choose two different accounts.');
+  if (!description) throw err(400, 'Say why you are making this entry.');
+  const w = writeBatch(db);
+  post(w, L.manualEntry({ uid: biz.ownerUid, entryId: ref('journalEntries').id, debit: f.debit, credit: f.credit, amount, description, actor: actor(biz) }), at); await w.commit();
+}
+export const setPeriodLock = (biz, iso) => { if (biz.role !== 'owner') throw err(403, 'Only the owner can lock periods.'); return updateDoc(ref('users', biz.ownerUid), { booksLockedTo: iso ? new Date(`${iso}T23:59:59`).getTime() : 0 }); };

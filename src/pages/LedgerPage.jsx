@@ -10,10 +10,12 @@ import Expenses from '../features/books/Expenses.jsx';
 import Budget from '../features/books/Budget.jsx';
 import Savings from '../features/books/Savings.jsx';
 import Loans from '../features/books/Loans.jsx';
+import Adjust from '../features/books/Adjust.jsx';
+import Aging from '../features/books/Aging.jsx';
 import { Alert, inputCls } from '../components/ui.jsx';
 
 // Which tabs need the shared period + journal data (the rest load their own).
-const TABS = [['overview', 'Overview', true], ['journal', 'Journal'], ['reports', 'Reports', true], ['tax', 'Tax & EFRIS', true], ['expenses', 'Expenses', true], ['budget', 'Budget'], ['savings', 'Savings'], ['loans', 'Loans']];
+const TABS = [['overview', 'Overview', true], ['journal', 'Journal'], ['reports', 'Reports', true], ['tax', 'Tax & EFRIS', true], ['expenses', 'Expenses', true], ['budget', 'Budget'], ['savings', 'Savings'], ['loans', 'Loans'], ['aging', 'Who owes who'], ['adjust', 'Adjust & reconcile']];
 
 export default function LedgerPage() {
   const biz = useBusiness(); const [tab, setTab] = useState('overview'); const [kind, setKind] = useState('month');
@@ -39,7 +41,7 @@ export default function LedgerPage() {
       {books.loading && TABS.find((t) => t[0] === tab)[2] ? <p className="text-sm text-gray-500">Loading…</p> : (<>
         {tab === 'overview' && <Overview {...shared} />}{tab === 'journal' && <Journal {...shared} />}{tab === 'reports' && <Reports {...shared} />}
         {tab === 'tax' && <Tax {...shared} />}{tab === 'expenses' && <Expenses {...shared} />}
-        {tab === 'budget' && <Budget biz={biz} />}{tab === 'savings' && <Savings biz={biz} />}{tab === 'loans' && <Loans biz={biz} />}
+        {tab === 'budget' && <Budget biz={biz} />}{tab === 'savings' && <Savings biz={biz} />}{tab === 'loans' && <Loans biz={biz} />}{tab === 'aging' && <Aging biz={biz} />}{tab === 'adjust' && <Adjust biz={biz} />}
       </>)}
     </div>);
 }

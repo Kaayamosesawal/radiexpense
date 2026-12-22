@@ -4,13 +4,14 @@ import { db } from '../../firebase/config.js';
 import { useLive } from '../../hooks/useLive.js';
 import { CHART } from '../../lib/booksLedger.js';
 import { exportJournal } from '../../lib/booksPdf.js';
+import { downloadLedgerCsv } from '../../lib/booksExtras.js';
 import { Alert, btn, inputCls } from '../../components/ui.jsx';
 import { Card, Empty, f, fmt } from './booksUi.jsx';
 
 const EVENT_LABEL = {
   SALE: 'Sale', RETURN: 'Return', EXPENSE: 'Expense', SUPPLIER_PAYMENT: 'Supplier payment', RESTOCK: 'Restock',
   STOCK_ADJUSTMENT: 'Stock adjustment', LOAN_DRAW: 'Loan received', LOAN_PAYMENT: 'Loan repayment',
-  SAVINGS_DEPOSIT: 'Savings deposit', SAVINGS_WITHDRAW: 'Savings withdrawal', SHIFT_VARIANCE: 'Till over/short',
+  SAVINGS_DEPOSIT: 'Savings deposit', SAVINGS_WITHDRAW: 'Savings withdrawal', SHIFT_VARIANCE: 'Till over/short', MANUAL: 'Adjustment', RECEIPT: 'Goods received', CUSTOMER_PAYMENT: 'Customer payment',
 };
 const label = (t) => EVENT_LABEL[t] || String(t || 'Other').replace(/_/g, ' ').toLowerCase().replace(/^\w/, (c) => c.toUpperCase());
 const PAGE = 300;
@@ -45,7 +46,8 @@ export default function Journal({ biz, range }) {
   return (
     <div className="space-y-3">
       <Card title="Journal" action={<div className="flex items-center gap-2"><span className="text-xs text-gray-500">{rows.length} entries</span>
-        <button className={btn.primary} disabled={!rows.length} onClick={() => exportJournal(biz, pdfRange, rows.map((e) => ({ ...e, lines: e.lines || [] })))}>Export PDF</button></div>}>
+        <button className={btn.primary} disabled={!rows.length} onClick={() => exportJournal(biz, pdfRange, rows.map((e) => ({ ...e, lines: e.lines || [] })))}>Export PDF</button>
+        <button className={btn.outline} disabled={!rows.length} onClick={() => downloadLedgerCsv(rows.map((e) => ({ ...e, lines: e.lines || [] })))}>Export CSV</button></div>}>
         <div className="flex flex-wrap gap-2">
           <select className={`${inputCls} !w-auto`} value={scope} onChange={reset(setScope)} aria-label="Date range">
             <option value="all">All entries</option><option value="period">Selected period only</option>

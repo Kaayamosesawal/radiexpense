@@ -16,6 +16,8 @@ export function toReceipt(id, sale, later = []) {
   const t = tenders[0] || {};
   const paidNow = sum(tenders, (x) => x.amount);
   const total = sale.total ?? paidNow;
+  const label = [...new Set(tenders.map((x) => METHODS[x.method] || x.method))].join(' + ');
+  const given = sum(tenders, (x) => x.received ?? x.amount);
   const date = sale.soldAt || t.soldAt || sale.createdAt;
   const paid = paidNow + sum(later, (p) => p.amount);
   const credited = Number(sale.credited || 0);   // goods returned against this invoice (a credit note, no cash paid out)
@@ -26,7 +28,7 @@ export function toReceipt(id, sale, later = []) {
   // Every payment in order, each with what was still owing right after it
   let owing = total - credited;
   const payments = [
-    ...(paidNow ? [{ id: 'sale', amount: paidNow, method: t.method, received: t.received ?? paidNow, date }] : []),
+    ...tenders.filter((x) => x.amount > 0).map((x, i) => ({ id: `sale${i}`, amount: x.amount, method: x.method, received: x.received ?? x.amount, date })),
     ...[...later].sort((a, b) => a.paidAt - b.paidAt)
       .map((p) => ({ id: p.id, amount: p.amount, method: p.method, received: p.received ?? p.amount, date: p.paidAt })),
   ].map((p) => { owing -= p.amount; return { ...p, method: METHODS[p.method] || p.method, balanceAfter: owing }; });
@@ -34,8 +36,9 @@ export function toReceipt(id, sale, later = []) {
   return {
     id, total, lines: sale.lines, discount, discountReason: sale.discountReason || '',
     vat: sale.vat ?? sale.lines.reduce((s, l) => s + splitVat(l.gross, l.taxCategory).vat, 0),
-    date, method: METHODS[t.method] || t.method || '',
-    received: t.received ?? paidNow, change: Math.max(0, (t.received ?? paidNow) - paidNow),
+    date, method: label,
+    received: given, change: Math.max(0, given - paidNow),
+    tenders, fdn: sale.fdn || '', verificationCode: sale.verificationCode || '', fiscalQr: sale.fiscalQr || '',
     // credit sale / invoice fields
     credit: Boolean(sale.credit) || balance > 0,
     customer: sale.customer || null, dueDate: sale.dueDate || '',
@@ -151,6 +154,25 @@ function addLines(add, r) {
   }
 }
 
+// URA details, once the sale has been fiscalised
+function addFiscal(add, r, rule) {
+  if (!r.fdn) return;
+  add('FDN', r.fdn, rule);
+  if (r.verificationCode) add('Verification code', r.verificationCode);
+}
+
+// A price offer: nothing is sold or recorded
+export function printQuote(rows, total, shop, customer) {
+  sheet(shop, (add, rule, centre) => {
+    add('QUOTATION (not a receipt)', '', centre);
+    add(new Date().toLocaleString());
+    if (customer) add('Customer', customer.name);
+    add('', '', rule);
+    rows.forEach((r) => add(`${r.l.name} (${r.l.qty} ${r.pr.unit})`, money(r.gross)));
+    add('TOTAL', money(total), `${rule};font-weight:bold`);
+  }, `${shop}\nQuotation\nTotal: ${money(total)}`);
+}
+
 // Normal receipt, or (with `payment`) a receipt for money paid against an invoice
 export function printReceipt(r, shop, payment) {
   sheet(shop, (add, rule, centre) => {
@@ -174,11 +196,13 @@ export function printReceipt(r, shop, payment) {
     addLines(add, r);
     add('TOTAL', money(r.total), `${rule};font-weight:bold`);
     add('VAT included', money(r.vat));
-    add('Paid by', r.method);
+    if (r.tenders.length > 1) r.tenders.forEach((x) => add(METHODS[x.method] || x.method, money(x.amount)));
+    else add('Paid by', r.method);
     add('Amount received', money(r.received));
     add('Change', money(r.change), 'font-weight:bold');
+    addFiscal(add, r, rule);
     add('Thank you', '', `${rule};justify-content:center`);
-  }, qrText(r, shop, payment ? 'Payment receipt' : 'Receipt', payment));
+  }, (!payment && r.fiscalQr) || qrText(r, shop, payment ? 'Payment receipt' : 'Receipt', payment));
 }
 
 export function printInvoice(r, shop) {
@@ -195,8 +219,9 @@ export function printInvoice(r, shop) {
     if (r.paid > 0) add('Paid so far', money(r.paid));
     if (r.credited > 0) add('Returns credited', money(r.credited));
     add('BALANCE DUE', money(r.balance), 'font-weight:bold');
+    addFiscal(add, r, rule);
     add('Please pay by the due date', '', `${rule};justify-content:center`);
-  }, qrText(r, shop, 'Invoice'));
+  }, r.fiscalQr || qrText(r, shop, 'Invoice'));
 }
 
 // A4 branded invoice (RadiExpense PDF styling) to download or email. The thermal printInvoice stays for the till.
@@ -228,12 +253,12 @@ export function downloadInvoicePdf(r, shop) {
 export function whatsappLink(r, shop) {
   const phone = String(r.customer?.phone || '').replace(/\D/g, '').replace(/^0/, '256');
   const text = [
-    `${shop}, invoice ${num(r)}`,
+    `${shop}, ${r.credit ? 'invoice' : 'receipt'} ${num(r)}`,
     ...r.lines.map((l) => `${describeQty(l)} x ${l.name}: ${money(l.gross)}`),
     r.discount > 0 && `Discount: ${money(r.discount)}`,
     `Total: ${money(r.total)}`,
     r.paid > 0 && `Paid: ${money(r.paid)}`,
-    `Balance due: ${money(r.balance)}`,
+    r.balance > 0 && `Balance due: ${money(r.balance)}`,
     r.dueDate && `Due: ${r.dueDate}`,
   ].filter(Boolean).join('\n');
   return `https://wa.me/${phone}?text=${encodeURIComponent(text)}`;

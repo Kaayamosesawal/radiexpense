@@ -53,6 +53,9 @@ export default function ImportInventory({ biz, businessType = 'retail', onDone }
   const badDates = expiryHeader ? rows.filter((r) => r[expiryHeader] !== '' && !toIsoDate(r[expiryHeader])).length : 0;
   const norm = (v) => (v instanceof Date ? toIsoDate(v) : v);                           // Dates → plain text for the importer
   const clean = () => rows.map((r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, norm(v)])));
+  const nameHeader = Object.keys(mapping).find((h) => mapping[h] === 'name');
+  const names = nameHeader ? rows.map((r) => String(r[nameHeader]).trim().toLowerCase()).filter(Boolean) : [];
+  const repeated = names.length - new Set(names).size;
   const customCount = targets.filter((t) => t === 'custom').length;
   // Selling units / wholesale prices are text like "box=24@48000; sack=50" and "12=1800; 100=1700"; check we can read them before importing
   const unitsHeader = Object.keys(mapping).find((h) => mapping[h] === 'units'), tiersHeader = Object.keys(mapping).find((h) => mapping[h] === 'tiers');
@@ -89,6 +92,7 @@ export default function ImportInventory({ biz, businessType = 'retail', onDone }
         {missing.length > 0 && <p className="text-sm font-bold text-red-600">Choose a column for: {missing.map((k) => LABEL[k]).join(', ')}</p>}
         {dupes.length > 0 && <p className="text-sm font-bold text-red-600">Two columns are set to “{LABEL[dupes[0]]}”. Pick one and set the other to Custom or Ignore.</p>}
         {unread > 0 && <p className="text-sm font-bold text-amber-700">{unread} row(s) have selling units or wholesale prices we couldn’t read, so those will be skipped. Use the form box=24@48000; sack=50 and 12=1800; 100=1700.</p>}
+        {repeated > 0 && <p className="text-sm font-bold text-amber-700">{repeated} row(s) repeat an item name in this file. Check them before importing.</p>}
         {withUnits > 0 && <p className="text-sm text-green-700">{withUnits} item(s) will be set up with selling units or wholesale prices.</p>}
         {badDates > 0 && <p className="text-sm font-bold text-amber-700">{badDates} expiry date(s) couldn’t be read, so those items will be saved without an expiry. Use dates like 31/12/2026.</p>}
         <div className="overflow-x-auto"><table className="w-full text-left text-xs">

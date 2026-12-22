@@ -27,6 +27,10 @@ export default function Tax({ biz, books, range }) {
   const fisc = { done: books.sales.filter((s) => s.fiscalStatus === 'FISCALISED').length, wait: books.sales.filter((s) => ['PENDING', 'FISCAL_RETRYING'].includes(s.fiscalStatus)).length, failed: books.sales.filter((s) => s.fiscalStatus === 'FISCAL_FAILED').length };
   const noInvoice = exps.items.filter((e) => !e.efrisInvoiceNo && e.category !== 'Salaries & wages');
 
+  // Payments over UGX 1M that may need 6% WHT if URA has designated you a withholding agent.
+  const wht = exps.items.filter((e) => e.amount > 1_000_000 && !['Salaries & wages', 'Licences & taxes'].includes(e.category));
+  const whtTax = wht.reduce((s, e) => s + Math.round((e.amount - (e.vat || 0)) * 0.06), 0);
+
   const setFlag = async (k, val) => { try { await saveTaxProfile(biz, { vatRegistered: k === 'v' ? val : !!u.vatRegistered, designatedSector: k === 's' ? val : !!u.efrisSector }); } catch (e) { setMsg({ kind: 'error', text: e.message }); } };
   const retry = async (id) => { try { await requeueEfris(id); setMsg({ kind: 'success', text: 'Job re-queued.' }); } catch (e) { setMsg({ kind: 'error', text: e.message }); } };
 
@@ -38,7 +42,7 @@ export default function Tax({ biz, books, range }) {
         <div><div className="mb-1 flex justify-between text-xs text-gray-500"><span>Last 12 months taxable sales: <b>{ugx(turnover)}</b></span><span>VAT threshold {ugx(VAT_THRESHOLD)}</span></div><Bar value={turnover} max={VAT_THRESHOLD} tone={elig.level === 'required' ? 'bg-red-500' : 'bg-radi-orange'} /></div>
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" className="accent-orange-500" disabled={biz.role !== 'owner'} checked={!!u.vatRegistered} onChange={(e) => setFlag('v', e.target.checked)} />My business is registered for VAT</label>
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" className="accent-orange-500" disabled={biz.role !== 'owner'} checked={!!u.efrisSector} onChange={(e) => setFlag('s', e.target.checked)} />My sector is on URA’s list of designated EFRIS sectors</label>
-        <p className="text-xs text-gray-500">Guide only, based on URA’s published rules (VAT threshold raised to UGX 250M from 1 July 2026; sector rule since 1 July 2025). Confirm with URA (0800 117 000).</p>
+        <p className="text-xs text-gray-500">Guide only, based on URA’s published rules (VAT threshold raised to UGX 300M from 1 July 2026; sector rule since 1 July 2025). Confirm with URA (0800 117 000).</p>
         <Link to="/profile" className="text-sm font-bold text-radi-orange underline">{u.efris?.enabled ? 'EFRIS is on. Edit settings' : 'Add your TIN and device number to switch EFRIS on'}</Link>
       </Card>
 
@@ -50,6 +54,13 @@ export default function Tax({ biz, books, range }) {
           <tr><td className="py-1.5" colSpan={3}>Less: input VAT on expenses (with EFRIS invoice)</td><td className="text-right">{f(-v.input)}</td></tr>
           <tr className="border-t font-black"><td className="py-1.5" colSpan={3}>VAT payable to URA</td><td className="text-right">{f(v.payable)}</td></tr></tbody></table></div>
         <p className="text-xs text-gray-500">Only sales are taxed automatically; claim input VAT by entering it on the expense together with the supplier’s EFRIS invoice number.</p>
+      </Card>
+
+      <Card title="Withholding and income tax (estimates)">
+        <p className="text-sm">{wht.length} payment(s) over UGX 1M this period. If you are a designated withholding agent and they are not exempt, 6% WHT is about <b>{ugx(whtTax)}</b>.</p>
+        <p className="text-sm">If you trade as a company, 30% of this period’s book profit is <b>{ugx(Math.max(books.pl.net, 0) * 0.3)}</b>.</p>
+        {turnover >= 10_000_000 && turnover <= 150_000_000 && <p className="text-sm">Your turnover is in the presumptive tax range (UGX 10M to 150M), so presumptive rates may apply instead.</p>}
+        <p className="text-xs text-gray-500">Book profit is not taxable profit. Confirm with your accountant before filing.</p>
       </Card>
 
       <Card title="Fiscalisation status (this period)">

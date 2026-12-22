@@ -26,7 +26,7 @@ export default function Upgrade({ biz }) {
         <button type="button" className={`${btn.primary} inline-flex w-full items-center justify-center gap-2`} onClick={() => setOpen(true)}>
           <Crown size={16} aria-hidden="true" />{biz.isPro ? 'Renew or change plan' : 'Subscribe to Pro'}
         </button>)}
-      <p className="text-xs text-gray-500">Pro unlocks unlimited items, Excel import, EFRIS fiscalisation, multi-branch and the full ledger.</p>
+      <p className="text-xs text-gray-500">Silver adds team accounts, accounting and Excel import. Gold adds EFRIS. Platinum adds up to 3 branches.</p>
       {open && <SubscribeModal biz={biz} onClose={() => setOpen(false)} />}
     </div>);
 }

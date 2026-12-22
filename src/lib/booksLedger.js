@@ -18,6 +18,9 @@ export const loanDrawJournal = L.loanDrawEntry;
 export const loanPaymentJournal = L.loanPaymentEntry;
 export const savingsJournal = L.savingsEntry;
 
+// Only accounts the reports below know how to total, so a manual entry cannot unbalance the balance sheet.
+export const MANUAL_ACCOUNTS = Object.values(L.CHART).filter((a) => ['ASSET', 'LIABILITY'].includes(a.type) || ['3000', '4000', '4100', '5000', '5100', '5200', '6000', '6100'].includes(a.code)).map((a) => a.code).sort();
+
 // ── Reports (pure) ──────────────────────────────────────────────────────────
 export function balances(entries) {
   const m = new Map();
@@ -56,7 +59,7 @@ export function trialBalance(entries) {
   return { rows, debit: rows.reduce((s, r) => s + r.debit, 0), credit: rows.reduce((s, r) => s + r.credit, 0) };
 }
 
-const FLOW_LABEL = { SALE: 'Sales receipts', RETURN: 'Customer refunds', EXPENSE: 'Expenses paid', SUPPLIER_PAYMENT: 'Suppliers paid', LOAN_DRAW: 'Loans received', LOAN_PAYMENT: 'Loan repayments', SAVINGS_DEPOSIT: 'Moved to savings', SAVINGS_WITHDRAW: 'Withdrawn from savings', SHIFT_VARIANCE: 'Till over/short' };
+const FLOW_LABEL = { SALE: 'Sales receipts', RETURN: 'Customer refunds', EXPENSE: 'Expenses paid', SUPPLIER_PAYMENT: 'Suppliers paid', LOAN_DRAW: 'Loans received', LOAN_PAYMENT: 'Loan repayments', SAVINGS_DEPOSIT: 'Moved to savings', SAVINGS_WITHDRAW: 'Withdrawn from savings', SHIFT_VARIANCE: 'Till over/short', MANUAL: 'Manual adjustments', RECEIPT: 'Stock bought', CUSTOMER_PAYMENT: 'Customer payments' };
 export const cashNet = (e) => e.lines.filter((l) => CASH_CODES.includes(l.account)).reduce((s, l) => s + l.debit - l.credit, 0);
 export function cashFlow(allEntries, from) {
   let opening = 0, closing = 0; const by = new Map();
@@ -78,8 +81,8 @@ export function vatReturn(entries, sales) {
 }
 
 // ── EFRIS / VAT eligibility ─────────────────────────────────────────────────
-// Check these with URA: Parliament raised the VAT threshold from UGX 150M to 250M from 1 July 2026 (VAT (Amendment) Act 2026).
-export const VAT_THRESHOLD = 250_000_000;
+// Check these with URA: Parliament raised the VAT threshold from UGX 150M to 300M from 1 July 2026 (VAT (Amendment) Act 2026).
+export const VAT_THRESHOLD = 300_000_000;
 export function efrisEligibility({ turnover12m, vatRegistered, designatedSector }) {
   const pct = (turnover12m / VAT_THRESHOLD) * 100;
   if (vatRegistered) return { level: 'required', pct, why: 'VAT-registered businesses must issue EFRIS e-invoices.' };

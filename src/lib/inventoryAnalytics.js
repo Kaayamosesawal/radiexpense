@@ -50,8 +50,8 @@ export function stockAlerts(products, onHand) {
   }).filter((r) => r.status !== 'ok').sort((a, b) => (a.status === b.status ? a.n - b.n : a.status === 'out' ? -1 : 1));
 }
 
-export const EXPIRY_BANDS = { expired: 'Expired', week: '≤ 7 days', month: '≤ 30 days', quarter: '≤ 90 days' };
-export const expiryBand = (d) => (d < 0 ? 'expired' : d <= 7 ? 'week' : d <= 30 ? 'month' : d <= 90 ? 'quarter' : 'ok');
+export const EXPIRY_BANDS = { expired: 'Expired', week: '≤ 7 days', month: '≤ 30 days', sixty: '≤ 60 days', quarter: '≤ 90 days' };
+export const expiryBand = (d) => (d < 0 ? 'expired' : d <= 7 ? 'week' : d <= 30 ? 'month' : d <= 60 ? 'sixty' : d <= 90 ? 'quarter' : 'ok');
 
 export function expiryRows(stock, products) {
   const name = new Map(products.map((p) => [p.id, p]));

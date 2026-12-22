@@ -8,8 +8,9 @@ import { saveEfrisSettings } from '../lib/store.js';
 import { authMessage, changePassword, logoutEverywhere, updateProfile } from '../firebase/accounts.js';
 import { createMember, deleteMember, listActivity, listTeam, resetMemberPassword, updateMember } from '../firebase/teamApi.js';
 import { BUSINESS_TYPES, TIERS } from '../../shared/tiers.js';
-import { MAX_TEAM, MODULES } from '../../shared/teamAccess.js';
+import { MODULES } from '../../shared/teamAccess.js';
 import { GROUPS } from '../lib/activity.js';
+import { PLANS, hasFeature, planOf } from '../../shared/plans.js';
 import Upgrade from '../features/billing/Upgrade.jsx';
 import { PASSWORD_RULES, brnOk, strongPassword } from './Authentication.jsx';
 import { Alert, Chip, Field, btn, inputCls } from '../components/ui.jsx';
@@ -52,14 +53,14 @@ function EfrisCard({ biz }) {
   const save = async (ev) => { ev.preventDefault(); try { await saveEfrisSettings(biz, f); setNote({ kind: 'success', text: 'EFRIS settings saved.' }); } catch (x) { setNote({ kind: 'error', text: x.message }); } };
   return (
     <form onSubmit={save} className={`space-y-3 ${card}`}>
-      <div className="flex items-center justify-between"><h3 className="font-black">URA EFRIS fiscalisation</h3><Chip tone={biz.isPro ? 'orange' : 'gray'}>{biz.isPro ? 'Pro' : 'Pro only'}</Chip></div>
+      <div className="flex items-center justify-between"><h3 className="font-black">URA EFRIS fiscalisation</h3><Chip tone={hasFeature(biz, 'efris') ? 'orange' : 'gray'}>{hasFeature(biz, 'efris') ? 'Pro' : 'Pro only'}</Chip></div>
       <div className="grid gap-3 sm:grid-cols-2">
-        <Field label="TIN"><input className={inputCls} inputMode="numeric" maxLength={10} disabled={!biz.isPro} value={f.tin} onChange={(x) => setF({ ...f, tin: x.target.value })} /></Field>
-        <Field label="EFRIS device number"><input className={inputCls} disabled={!biz.isPro} value={f.deviceNo} onChange={(x) => setF({ ...f, deviceNo: x.target.value })} /></Field>
+        <Field label="TIN"><input className={inputCls} inputMode="numeric" maxLength={10} disabled={!hasFeature(biz, 'efris')} value={f.tin} onChange={(x) => setF({ ...f, tin: x.target.value })} /></Field>
+        <Field label="EFRIS device number"><input className={inputCls} disabled={!hasFeature(biz, 'efris')} value={f.deviceNo} onChange={(x) => setF({ ...f, deviceNo: x.target.value })} /></Field>
       </div>
-      <label className="flex items-center gap-2 text-sm"><input type="checkbox" className="accent-orange-500" disabled={!biz.isPro} checked={f.enabled} onChange={(x) => setF({ ...f, enabled: x.target.checked })} />Fiscalise every sale automatically (runs in the background, never slows checkout)</label>
+      <label className="flex items-center gap-2 text-sm"><input type="checkbox" className="accent-orange-500" disabled={!hasFeature(biz, 'efris')} checked={f.enabled} onChange={(x) => setF({ ...f, enabled: x.target.checked })} />Fiscalise every sale automatically (runs in the background, never slows checkout)</label>
       <Alert kind={note.kind}>{note.text}</Alert>
-      <button className={btn.primary} disabled={!biz.isPro}>Save EFRIS settings</button>
+      <button className={btn.primary} disabled={!hasFeature(biz, 'efris')}>Save EFRIS settings</button>
     </form>);
 }
 
@@ -124,7 +125,7 @@ function RoleChips({ roles }) {
   return <span className="flex flex-wrap gap-1">{(roles || []).map((r) => <Chip key={r} tone="orange">{MODULES[r]?.label || r}</Chip>)}</span>;
 }
 
-function TeamCard({ ownerUid }) {
+function TeamCard({ ownerUid, max }) {
   const [members, setMembers] = useState(null); const [form, setForm] = useState(null); const [busy, setBusy] = useState(false);
   const [note, setNote] = useState({ kind: 'success', text: '' });
   const fail = (text) => setNote({ kind: 'error', text });
@@ -133,7 +134,7 @@ function TeamCard({ ownerUid }) {
   }, [ownerUid]);
   useEffect(() => { load(); }, [load]);
 
-  const count = members?.length || 0; const full = count >= MAX_TEAM;
+  const count = members?.length || 0; const full = count >= max;
   const toggle = (r) => setForm((f) => ({ ...f, roles: f.roles.includes(r) ? f.roles.filter((x) => x !== r) : [...f.roles, r] }));
 
   const submit = async (e) => {
@@ -161,10 +162,10 @@ function TeamCard({ ownerUid }) {
   return (
     <div className={`space-y-4 ${card}`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div><h2 className="text-lg font-black">Team accounts</h2><p className="text-xs text-gray-500">{count} of {MAX_TEAM} used</p></div>
+        <div><h2 className="text-lg font-black">Team accounts</h2><p className="text-xs text-gray-500">{count} of {max} used</p></div>
         {!form && <button className={`${btn.primary} inline-flex items-center gap-1.5`} disabled={full || members === null} onClick={() => { setForm({ fullName: '', email: '', roles: [] }); setNote({ text: '' }); }}><UserPlus size={14} aria-hidden="true" />Add person</button>}
       </div>
-      {full && !form && <Alert>You have reached the limit of {MAX_TEAM} team accounts. Delete one to add another.</Alert>}
+      {full && !form && <Alert>You have reached the limit of {max} team accounts. Delete one to add another.</Alert>}
       <Alert kind={note.kind}>{note.text}</Alert>
 
       {form && (
@@ -259,7 +260,7 @@ function ProHeader({ profile, biz }) {
 }
 
 function ProTeaser() {
-  const items = [`Up to ${MAX_TEAM} team accounts, each with POS, Inventory and/or Books access`, 'Audit log of everything your team does', 'URA EFRIS fiscalisation on every sale'];
+  const items = [`Up to ${PLANS.platinum.staff} team accounts, each with POS, Inventory and/or Books access`, 'Audit log of everything your team does', 'URA EFRIS fiscalisation on every sale (Gold and Platinum)'];
   return (
     <div className="space-y-2 rounded-3xl border-2 border-dashed border-orange-200 bg-orange-50/50 p-5">
       <h3 className="inline-flex items-center gap-1.5 font-black"><Lock size={16} aria-hidden="true" />Included in Pro</h3>
@@ -331,7 +332,7 @@ export default function AccountProfile() {
       <FreeHeader profile={profile} onSeePro={() => setTab('team')} />
       <TabBar tab={tab} setTab={setTab} locked={['team', 'audit']} />
       {tab === 'profile' && <><ProfileSection user={user} profile={profile} biz={biz} pro={false} /><EfrisCard biz={biz} /><Upgrade biz={biz} email={profile.email} /></>}
-      {tab === 'team' && <LockedPanel title="Team accounts are a Pro feature" text={`Give your cashiers, storekeepers and accountants their own logins with POS, Inventory or Books access. Pro allows up to ${MAX_TEAM} people.`} biz={biz} email={profile.email} />}
+      {tab === 'team' && <LockedPanel title="Team accounts are a Pro feature" text={`Give your cashiers, storekeepers and accountants their own logins with POS, Inventory or Books access. Pro allows up to ${PLANS.platinum.staff} people.`} biz={biz} email={profile.email} />}
       {tab === 'audit' && <LockedPanel title="The audit log is a Pro feature" text="See who did what in your business, with time and details, and export it to PDF." biz={biz} email={profile.email} />}
       {tab === 'security' && <PasswordCard />}
     </div>);
@@ -341,7 +342,7 @@ export default function AccountProfile() {
       <ProHeader profile={profile} biz={biz} />
       <TabBar tab={tab} setTab={setTab} />
       {tab === 'profile' && <><ProfileSection user={user} profile={profile} biz={biz} pro /><EfrisCard biz={biz} /><Upgrade biz={biz} email={profile.email} /></>}
-      {tab === 'team' && <TeamCard ownerUid={user.uid} />}
+      {tab === 'team' && <TeamCard ownerUid={user.uid} max={PLANS[planOf(biz)].staff} />}
       {tab === 'audit' && <AuditCard ownerUid={user.uid} businessName={profile.businessName || 'Business'} />}
       {tab === 'security' && <PasswordCard />}
     </div>);

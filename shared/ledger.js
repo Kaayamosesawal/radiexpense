@@ -170,3 +170,10 @@ export function openingBalanceEntry({ uid, branchId, importId, total, actor }) {
   return finalize({ uid, branchId, eventType: 'OPENING_BALANCE', sourceId: importId, description: `Opening stock ${importId}`,
     lines: [line(ACCOUNTS.INVENTORY, total, 0), line(ACCOUNTS.EQUITY, 0, total)], actor });
 }
+
+/** Adjusting entry posted by hand (accruals, corrections). */
+export function manualEntry({ uid, branchId, entryId, debit, credit, amount, description, actor }) {
+  const memo = (c) => (c === ACCOUNTS.OPEX.code ? 'Adjustments' : '');
+  return finalize({ uid, branchId, eventType: 'MANUAL', sourceId: entryId, description,
+    lines: [line(CHART[debit], amount, 0, memo(debit)), line(CHART[credit], 0, amount, memo(credit))], actor });
+}

@@ -115,6 +115,7 @@ export default function SalesHistory({ uid, shop, queued, onPay }) {
           </div>
           <div className="mt-1 flex flex-wrap justify-end gap-2">
             {!r.credit && <button type="button" onClick={() => printReceipt(r, shop)} className={btn}>Receipt</button>}
+            {!r.credit && <a href={whatsappLink(r, shop)} target="_blank" rel="noreferrer" className={btn}>WhatsApp</a>}
             {r.credit && <>
               <button type="button" onClick={() => printInvoice(r, shop)} className={btn}>Invoice</button>
               <button type="button" onClick={() => downloadInvoicePdf(r, shop)} className={btn}>Invoice PDF</button>

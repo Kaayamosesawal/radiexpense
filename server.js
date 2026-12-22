@@ -13,7 +13,7 @@ import { startEfrisWorker } from './server/efris.js';
 import { registerAdminRoutes } from './server/admin.js';
 import { securityHeaders, rateLimit } from './server/security.js';
 import { TIERS, limitsFor, isProActive } from './shared/tiers.js';
-import { MAX_TEAM, MODULES, validRoles } from './shared/teamAccess.js';
+import { MODULES, validRoles } from './shared/teamAccess.js';
 
 // ─── Validate required environment variables on startup ───────────────────
 // FIREBASE_PROJECT_ID / FIREBASE_CLIENT_EMAIL / FIREBASE_PRIVATE_KEY come from
@@ -717,7 +717,7 @@ function notifyClaim({ businessName, email, tier, reference }) {
     + '<p>Check that the money arrived, then approve it in the <a href="https://radiexpense.slirus.com/admin">Admin portal</a>.</p>').catch(logMail);
 }
 
-// ─── Team accounts (Pro): POS / Inventory / Books access, up to MAX_TEAM people ─────
+// ─── Team accounts (Pro): POS / Inventory / Books access, up to the tier's limit ─────
 // A person holds one or more of 'pos', 'inventory', 'books' in staffLinks/{uid}.roles (read by firestore.rules).
 // staffLinks.role keeps an old-style single role string so screens that still read `role` keep working.
 const LEGACY_ROLES = { manager: ['pos', 'inventory', 'books'], accountant: ['books'], storekeeper: ['inventory'], cashier: ['pos'] };
@@ -740,13 +740,14 @@ app.post('/api/create-staff-account', requireUser, async (req, res) => {
   const ownerUid = req.user.uid;
   const owner = (await db.collection('users').doc(ownerUid).get().catch(() => null))?.data();
   if (!owner) return res.status(403).json({ error: 'Only the business owner can manage staff.' });
-  if (!isProActive(owner)) return res.status(402).json({ error: 'Team accounts are a Pro feature. Upgrade to add people.' });
+  const maxStaff = limitsFor(owner).staff;   // 0 on Free, then 3 / 7 / 11 by tier
+  if (!maxStaff) return res.status(402).json({ error: 'Team accounts start on the Silver plan. Upgrade to add people.' });
   const roles = rolesFromBody(req.body);
   if (!validRoles(roles)) return res.status(400).json({ error: 'Choose at least one access: POS, Inventory or Books.' });
   if (String(name || '').trim().length < 3) return res.status(400).json({ error: 'Enter the person’s full name.' });
   if (!email || !emailPattern.test(email)) return res.status(400).json({ error: 'A valid email address is required.' });
   const used = (await db.collection('staffLinks').where('ownerUid', '==', ownerUid).get()).size;
-  if (used >= MAX_TEAM) return res.status(409).json({ error: `You can have at most ${MAX_TEAM} team accounts.` });
+  if (used >= maxStaff) return res.status(409).json({ error: `Your plan allows ${maxStaff} team accounts. Upgrade or remove one to add another.` });
 
   const cleanName = String(name).trim(); const cleanEmail = String(email).trim().toLowerCase();
   const ownerBusinessName = owner.businessName;

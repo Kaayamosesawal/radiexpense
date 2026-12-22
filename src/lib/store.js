@@ -2,6 +2,7 @@
 import { collection, doc, getCountFromServer, getDoc, getDocs, query, runTransaction, serverTimestamp, updateDoc, where, writeBatch } from 'firebase/firestore';
 import { db } from '../firebase/config.js';
 import { can, mapHeaders, normaliseTax } from '../../shared/tiers.js';
+import { hasFeature } from '../../shared/plans.js';
 import * as L from '../../shared/ledger.js';
 import { efrisJob } from '../../shared/efrisJob.js';
 import { toIsoDate } from './inventoryAnalytics.js';
@@ -11,7 +12,7 @@ const err = (status, message) => Object.assign(new Error(message), { status });
 const need = (biz, perm) => { if (!can(biz.role, perm)) throw err(403, `Your role (${biz.role}) cannot ${perm}`); };
 const sid = (b, p) => `${b}_${p}`;
 const ref = (name, id) => (id ? doc(db, name, id) : doc(collection(db, name)));
-const efrisOn = (biz) => biz.isPro && !!biz.owner?.efris?.enabled;
+const efrisOn = (biz) => hasFeature(biz, 'efris') && !!biz.owner?.efris?.enabled;
 
 // Quantities can be fractional: trim float drift (1 - 0.9 = 0.09999999999999998).
 const r3 = (n) => Math.round(n * 1000) / 1000;
@@ -40,6 +41,8 @@ export async function saveProduct(biz, b) {
   // Boxes / sacks / packets and wholesale prices. Left alone when the form doesn't send them, so saving from an older form can't wipe them.
   if (b.units !== undefined) data.units = cleanUnits(b.units);
   if (b.tiers !== undefined) data.tiers = cleanTiers(b.tiers);
+  // Kit or recipe: selling one takes these parts out of stock
+  if (b.components !== undefined) data.components = b.components.map((c) => ({ productId: String(c.productId), qty: Number(c.qty) })).filter((c) => c.productId && c.productId !== b.id && c.qty > 0).slice(0, 20);
   if (data.units?.some((u) => u.name.toLowerCase() === data.unit.toLowerCase())) throw err(400, `A selling unit can't be called "${data.unit}": that is already the unit stock is counted in`);
 
   if (b.id) { await updateDoc(ref('products', b.id), data); return { id: b.id, created: false }; }
@@ -264,7 +267,7 @@ export async function requeueEfris(jobId) {
 
 export async function saveEfrisSettings(biz, { tin, deviceNo, enabled }) {
   if (biz.role !== 'owner') throw err(403, 'Only the business owner can change EFRIS settings');
-  if (!biz.isPro) throw err(402, 'EFRIS is a Pro feature. Upgrade on your Profile page.');   // firestore.rules only accepts efris changes on Pro
+  if (!hasFeature(biz, 'efris')) throw err(402, 'EFRIS needs the Gold plan or higher. Upgrade on your Profile page.');   // firestore.rules only accepts efris changes on Pro
   if (!/^\d{10}$/.test(String(tin || ''))) throw err(400, 'TIN must be 10 digits');
   if (!deviceNo) throw err(400, 'Device number is required');
   await updateDoc(ref('users', biz.ownerUid), { efris: { tin: String(tin), deviceNo: String(deviceNo), enabled: !!enabled } });

@@ -10,7 +10,10 @@ import CameraScanner from '../components/CameraScanner.jsx';
 import { newBarcode } from '../lib/barcode.js';
 import ImportInventory from '../features/inventory/ImportInventory.jsx';
 import BestSellers from '../features/inventory/BestSellers.jsx';
-import Lifecycle from '../features/inventory/Lifecycle.jsx';
+import Lifecycle from '../features/inventory/LifeCycle.jsx';
+import UnitsEditor from '../features/inventory/UnitsEditor.jsx';
+import StockCount from '../features/inventory/StockCount.jsx';
+import { downloadShelfLabels } from '../features/inventory/labelSheet.js';
 import ItemsTable from '../features/inventory/ItemsTable.jsx';
 import RestockModal from '../features/inventory/RestockModal.jsx';
 import Payables from '../features/inventory/Payables.jsx';
@@ -19,7 +22,7 @@ import { exportInventory } from '../lib/exportInventory.js';
 import { daysLeft, nextExpiryMap, onHandMap, stockAlerts } from '../lib/inventoryAnalytics.js';
 import { Alert, Field, Modal, btn, inputCls } from '../components/ui.jsx';
 
-const BLANK = { name: '', sku: '', barcode: '', category: '', unit: 'pc', price: '', cost: '', openingQty: '', batch: '', expiry: '', reorderLevel: '', taxCategory: 'standard', custom: {} };
+const BLANK = { name: '', sku: '', barcode: '', category: '', unit: 'pc', price: '', cost: '', openingQty: '', batch: '', expiry: '', reorderLevel: '', variants: '', units: [], tiers: [], components: [], taxCategory: 'standard', custom: {} };
 
 export default function InventoryPage() {
   const biz = useBusiness(); const o = biz.ownerUid;
@@ -57,7 +60,17 @@ export default function InventoryPage() {
     try {
       // Items without a barcode get one; a manufacturer's barcode is kept.
       const barcode = String(form.barcode || '').trim() || newBarcode(new Set(products.items.map((p) => p.barcode)));
-      const { created } = await saveProduct(biz, { ...form, barcode });
+      // "S, M, L" makes one item per variant, each with its own barcode and stock
+      const variants = form.id ? [] : [...new Set(String(form.variants || '').split(',').map((v) => v.trim()).filter(Boolean))];
+      let created = false;
+      if (variants.length) {
+        const taken = new Set(products.items.map((p) => p.barcode)), done = [];
+        for (const v of variants) {
+          const code = newBarcode(taken); taken.add(code);
+          try { await saveProduct(biz, { ...form, name: `${form.name} - ${v}`, sku: form.sku && `${form.sku}-${v}`, barcode: code, custom: { ...form.custom, variantOf: form.name, variant: v } }); done.push(v); }
+          catch (x) { setForm({ ...form, variants: variants.filter((y) => !done.includes(y)).join(', ') }); throw x; }
+        }
+      } else ({ created } = await saveProduct(biz, { ...form, barcode }));
       setForm(null); setScanning(false); setNote({ kind: 'success', text: 'Item saved.' });
       if (created) setLabel({ name: form.name, price: form.price, barcode });
     }
@@ -73,11 +86,12 @@ export default function InventoryPage() {
         <h1 className="text-xl font-black">Inventory <span className="text-sm font-normal text-gray-400">{products.items.length}{biz.isPro ? '' : ` / ${biz.limits.products}`} items</span></h1>
         <div className="flex flex-wrap gap-2">
           {biz.isPro && <button className={btn.outline} disabled={!products.items.length} onClick={() => exportInventory({ products: products.items, info })}>Export Excel</button>}
+          <button className={btn.outline} disabled={!rows.some((p) => p.barcode)} onClick={() => downloadShelfLabels(rows)}>Shelf labels</button>
           <button className={btn.outline} disabled={!products.items.length} onClick={() => setRestock({})}>Restock</button>
           <button className={btn.outline} onClick={() => setShowImport(!showImport)}>Import Excel{!biz.isPro && ' 🔒'}</button><button className={btn.primary} onClick={add}>+ Add item</button></div>
       </div>
       <div className="flex gap-1 rounded-2xl bg-gray-100 p-1 text-sm font-black">
-        {[['items', 'Items'], ['best', `Best sellers${biz.isPro ? '' : ' 🔒'}`], ['life', `Stock life-cycle${biz.isPro ? '' : ' 🔒'}`], ['owed', 'Payables']].map(([k, l]) => (
+        {[['items', 'Items'], ['best', `Best sellers${biz.isPro ? '' : ' 🔒'}`], ['life', `Stock life-cycle${biz.isPro ? '' : ' 🔒'}`], ['count', `Count & write-off${biz.isPro ? '' : ' 🔒'}`], ['owed', 'Payables']].map(([k, l]) => (
           <button key={k} onClick={() => setTab(k)} className={`flex-1 rounded-xl py-2 ${tab === k ? 'bg-white shadow' : 'text-gray-500'}`}>{l}
             {k === 'life' && biz.isPro && counts.out + counts.low + counts.expired + counts.soon > 0 && <span className="ml-1 rounded-full bg-radi-orange px-1.5 text-xs text-white">{counts.out + counts.low + counts.expired + counts.soon}</span>}</button>))}
       </div>
@@ -88,11 +102,18 @@ export default function InventoryPage() {
       {tab === 'life' && (biz.isPro ? <Lifecycle biz={biz} products={products.items} stock={stock.items} />
         : <ProGate title="Stock life-cycle tracking" points={['Expiry dates by batch: expired, ≤ 7, ≤ 30, ≤ 90 days', 'Low and out-of-stock alerts with suggested order quantities', 'Filter incoming and outgoing stock by date and type', 'One-tap write-off of expired stock']} />)}
 
+      {tab === 'count' && (biz.isPro ? <StockCount biz={biz} products={products.items} stock={stock.items} />
+        : <ProGate title="Stock counts and write-offs" points={['Count by category and correct differences', 'Record damaged, expired, stolen or internal-use stock']} />)}
       {tab === 'owed' && <Payables biz={biz} />}
 
       {tab === 'items' && (<>
         <input className={inputCls} type="search" placeholder="Search name, SKU, barcode or category" value={q} onChange={(e) => setQ(e.target.value)} />
         {biz.isPro ? (<>
+          {(() => {
+            const all = [...info.values()], cost = all.reduce((s, x) => s + x.value, 0), retail = products.items.reduce((s, p) => s + Math.max(info.get(p.id)?.n || 0, 0) * (p.price || 0), 0);
+            return <div className="grid grid-cols-3 gap-2">{[['Stock at cost', cost], ['At selling price', retail], ['Possible gross profit', retail - cost]].map(([l, v]) => (
+              <div key={l} className="rounded-2xl bg-white p-3 shadow-premium"><p className="text-xs text-gray-500">{l}</p><b>{ugx(v)}</b></div>))}</div>;
+          })()}
           <div className="flex flex-wrap gap-2">
             {[['all', 'All', products.items.length], ['low', 'Low stock', counts.low], ['out', 'Out of stock', counts.out], ['soon', 'Expiring ≤30d', counts.soon], ['expired', 'Expired', counts.expired]].map(([k, l, n]) => (
               <button key={k} onClick={() => setFilter(k)} className={`rounded-full px-3 py-1.5 text-xs font-black ${filter === k ? 'bg-radi-orange text-white' : 'bg-white text-gray-600 shadow-premium'}`}>{l} ({n})</button>))}
@@ -133,6 +154,21 @@ export default function InventoryPage() {
             <Field label="Category"><input className={inputCls} value={form.category} onChange={set('category')} /></Field>
             <Field label="Unit"><input className={inputCls} placeholder="pc, kg, box…" value={form.unit} onChange={set('unit')} /></Field>
             <Field label="Tax"><select className={inputCls} value={form.taxCategory} onChange={set('taxCategory')}><option value="standard">Standard 18% VAT</option><option value="zero">Zero-rated</option><option value="exempt">Exempt</option></select></Field>
+            {!form.id && <Field label="Variants (optional, e.g. S, M, L)" className="sm:col-span-2"><input className={inputCls} value={form.variants} onChange={set('variants')} /></Field>}
+            <UnitsEditor unit={form.unit} price={form.price} units={form.units || []} tiers={form.tiers || []} onChange={(patch) => setForm({ ...form, ...patch })} />
+            <div className="space-y-2 sm:col-span-2">
+              <p className="text-sm font-black">Bundle or recipe parts (leave empty for a normal item)</p>
+              {(form.components || []).map((c, i) => {
+                const change = (patch) => setForm({ ...form, components: form.components.map((x, k) => (k === i ? { ...x, ...patch } : x)) });
+                return (
+                <div key={i} className="flex gap-2">
+                  <select aria-label="Part" className={inputCls} value={c.productId} onChange={(e) => change({ productId: e.target.value })}><option value="">Choose item…</option>
+                    {products.items.filter((p) => p.id !== form.id && !p.components?.length).map((p) => <option key={p.id} value={p.id}>{p.name} ({p.unit})</option>)}</select>
+                  <input aria-label="Quantity used" type="number" min="0" step="any" className={`${inputCls} !w-28`} value={c.qty} onChange={(e) => change({ qty: e.target.value })} />
+                  <button type="button" className="text-xs font-bold underline" onClick={() => setForm({ ...form, components: form.components.filter((_, k) => k !== i) })}>Remove</button>
+                </div>); })}
+              <button type="button" className="text-sm font-bold underline" onClick={() => setForm({ ...form, components: [...(form.components || []), { productId: '', qty: 1 }] })}>+ Add part</button>
+            </div>
             {type.fields.map((f) => <Field key={f} label={f.replace(/([A-Z])/g, ' $1').replace(/^./, (c) => c.toUpperCase())}>
               <input className={inputCls} value={form.custom[f] || ''} onChange={(e) => setForm({ ...form, custom: { ...form.custom, [f]: e.target.value } })} /></Field>)}
             <div className="flex gap-2 sm:col-span-2"><button type="button" className={btn.outline} onClick={() => { setForm(null); setScanning(false); }}>Cancel</button>{form.id && <button type="button" className={btn.outline} onClick={() => { setRestock({ productId: form.id }); setForm(null); setScanning(false); }}>Restock</button>}{form.id && form.barcode && <button type="button" className={btn.outline} onClick={() => { setLabel(form); setForm(null); setScanning(false); }}>Barcode label</button>}<button className={btn.primary} disabled={busy}>{busy ? 'Saving…' : 'Save item'}</button></div>

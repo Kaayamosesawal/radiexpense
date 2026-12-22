@@ -5,19 +5,39 @@ import { ugx, useLive } from '../../hooks/useLive.js';
 import { adjustStock } from '../../lib/store.js';
 import { DAY, EXPIRY_BANDS, MOVE_LABEL, expiryRows, fmtDate, isIncoming, isOutgoing, onHandMap, startOfToday, stockAlerts } from '../../lib/inventoryAnalytics.js';
 import { Alert, Chip, btn, inputCls } from '../../components/ui.jsx';
+import { printPdf } from '../../lib/pdf.js';
 import { formatStock } from '../../lib/pricing.js';
 
 const TABS = [['alerts', 'Stock alerts'], ['expiry', 'Expiry'], ['in', 'Incoming'], ['out', 'Outgoing']];
-const BAND_TONE = { expired: 'red', week: 'red', month: 'amber', quarter: 'amber', ok: 'green' };
+const BAND_TONE = { expired: 'red', week: 'red', month: 'amber', sixty: 'amber', quarter: 'amber', ok: 'green' };
 
 export default function Lifecycle({ biz, products, stock }) {
   const o = biz.ownerUid; const [tab, setTab] = useState('alerts'); const [band, setBand] = useState('all');
+  const [lead, setLead] = useState(7);   // supplier delivery days
   const [days, setDays] = useState(30); const [type, setType] = useState('all'); const [note, setNote] = useState({ kind: 'success', text: '' }); const [busy, setBusy] = useState('');
 
   const onHand = useMemo(() => onHandMap(stock), [stock]);
-  const alerts = useMemo(() => stockAlerts(products, onHand), [products, onHand]);
+  // Order enough for 7 days of delivery time plus 14 days of selling, at the last 30 days' rate
+  const recent = useLive(() => query(collection(db, 'sales'), where('uid', '==', o), where('createdAt', '>=', startOfToday() - 29 * DAY), orderBy('createdAt', 'desc'), limit(3000)), [o]);
+  const alerts = useMemo(() => {
+    const sold = new Map(); recent.items.forEach((s) => (s.lines || []).forEach((l) => sold.set(l.productId, (sold.get(l.productId) || 0) + l.qty)));
+    const list = new Map(stockAlerts(products, onHand).map((a) => [a.p.id, a]));
+    products.forEach((p) => {
+      const rate = (sold.get(p.id) || 0) / 30, n = onHand.get(p.id) || 0;
+      if (!rate || p.components?.length) return;
+      const old = list.get(p.id);
+      if (old || n / rate <= lead) list.set(p.id, { p, n, status: old?.status || (n <= 0 ? 'out' : 'low'), suggest: Math.max(old?.suggest || 0, Math.ceil(rate * (lead + 14) - n)) });
+    });
+    return [...list.values()];
+  }, [products, onHand, recent.items, lead]);
+  const purchaseOrder = () => printPdf({
+    title: 'Purchase order', subtitle: `${biz.owner?.businessName || ''} | ${fmtDate(Date.now())} | costs in UGX are estimates`,
+    headers: ['Item', 'In stock', 'Order', 'Est. cost'],
+    rows: alerts.map((r) => [r.p.name, formatStock(r.p, r.n), formatStock(r.p, r.suggest), Math.round(r.suggest * (r.p.cost || 0)).toLocaleString()]),
+    filename: 'purchase-order.pdf',
+  });
   const exp = useMemo(() => expiryRows(stock, products), [stock, products]);
-  const shownExp = exp.filter((r) => (band === 'all' ? true : band === 'expired' ? r.band === 'expired' : r.days >= 0 && r.days <= { week: 7, month: 30, quarter: 90 }[band]));
+  const shownExp = exp.filter((r) => (band === 'all' ? true : band === 'expired' ? r.band === 'expired' : r.days >= 0 && r.days <= { week: 7, month: 30, sixty: 60, quarter: 90 }[band]));
 
   const since = useMemo(() => startOfToday() - (days - 1) * DAY, [days]);
   const moving = tab === 'in' || tab === 'out';
@@ -46,6 +66,8 @@ export default function Lifecycle({ biz, products, stock }) {
       </div>
       <Alert kind={note.kind}>{note.text}</Alert><Alert>{moves.error}</Alert>
 
+      {tab === 'alerts' && <label className="mr-2 text-sm">Supplier delivery days <input type="number" min="1" value={lead} onChange={(e) => setLead(Math.max(1, Number(e.target.value) || 1))} className="w-20 rounded border p-1" /></label>}
+      {tab === 'alerts' && alerts.length > 0 && <button className={btn.outline} onClick={purchaseOrder}>Download purchase order</button>}
       {tab === 'alerts' && (
         <div className="overflow-x-auto rounded-3xl bg-white shadow-premium">
           <table className="w-full min-w-[30rem] text-left text-sm"><thead><tr className="text-xs text-gray-500"><th className="p-3">Item</th><th>Status</th><th className="text-right">On hand</th><th className="text-right">Reorder at</th><th className="p-3 text-right">Suggested order</th></tr></thead>

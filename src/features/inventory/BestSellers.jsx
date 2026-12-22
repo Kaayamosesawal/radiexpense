@@ -37,13 +37,14 @@ export default function BestSellers({ biz, products, stock }) {
 
       <div className="overflow-x-auto rounded-3xl bg-white shadow-premium">
         <table className="w-full min-w-[34rem] text-left text-sm">
-          <thead><tr className="text-xs text-gray-500"><th className="p-3">#</th><th>Item</th><th className="text-right">Units</th><th className="text-right">Revenue</th><th className="w-40 p-3">Share of {by === 'revenue' ? 'revenue' : 'units'}</th><th>Class</th></tr></thead>
+          <thead><tr className="text-xs text-gray-500"><th className="p-3">#</th><th>Item</th><th className="text-right">Units</th><th className="text-right">Revenue</th><th className="text-right">Margin (est.)</th><th className="w-40 p-3">Share of {by === 'revenue' ? 'revenue' : 'units'}</th><th>Class</th></tr></thead>
           <tbody>
-            {!rows.length && <tr><td colSpan={6} className="p-6 text-center text-gray-500">{sales.loading ? 'Loading…' : 'No sales in this period yet.'}</td></tr>}
+            {!rows.length && <tr><td colSpan={7} className="p-6 text-center text-gray-500">{sales.loading ? 'Loading…' : 'No sales in this period yet.'}</td></tr>}
             {rows.slice(0, 50).map((r) => (
               <tr key={r.productId} className="border-t">
                 <td className="p-3 font-black text-gray-400">{r.rank}</td><td className="font-bold">{r.name}</td>
                 <td className="text-right">{r.units.toLocaleString()}</td><td className="text-right">{ugx(r.revenue)}</td>
+                <td className="text-right">{(() => { const cost = products.find((p) => p.id === r.productId)?.cost; return cost > 0 && r.revenue > 0 ? `${Math.round((1 - (r.units * cost) / r.revenue) * 100)}%` : '—'; })()}</td>
                 <td className="p-3"><div className="flex items-center gap-2"><div className="h-2 flex-1 rounded-full bg-orange-100"><div className="h-2 rounded-full bg-radi-orange" style={{ width: `${Math.min(r.share, 100)}%` }} /></div><b className="w-14 text-right text-xs">{r.share.toFixed(1)}%</b></div></td>
                 <td><Chip tone={ABC[r.abc]}>{r.abc}</Chip></td>
               </tr>))}
