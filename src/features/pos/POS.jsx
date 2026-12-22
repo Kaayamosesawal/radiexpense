@@ -11,6 +11,10 @@ import useHardwareScanner from './useHardwareScanner.js';
 import SalesHistory from './SalesHistory.jsx';
 import GuestSplit from './GuestSplit.jsx';
 import { guestTotals } from './guestSplit.js';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { boughtTogether, capacityOf, expiredQty, isPrescriptionOnly } from '../../lib/intelligence.js';
+import { billLines, depositsByMethod } from '../bookings/bookingLogic.js';
+import { doc, setDoc, limit, orderBy } from 'firebase/firestore';
 import { toReceipt, printReceipt, printInvoice, whatsappLink, printQuote, METHODS } from './receipt.js';
 
 // ── Offline-first sync queue ────────────────────────────────────────────────
@@ -64,20 +68,43 @@ export default function POS({ biz, branchId = 'main' }) {
   const [split, setSplit] = useState(null); const [calc, setCalc] = useState(false);
   const [guests, setGuests] = useState(null);
   useEffect(() => { if (!cart.length) setGuests(null); }, [cart.length]);
+  const emptyCart = () => { setCart([]); setBooking(null); };
   const toggleFav = (id) => { const next = favs.includes(id) ? favs.filter((x) => x !== id) : [...favs, id]; localStorage.setItem(FKEY, JSON.stringify(next)); setFavs(next); };
   const saveHeld = (list) => { localStorage.setItem(HKEY, JSON.stringify(list)); setHeld(list); };
   const hold = () => {
     if (!cart.length) return;
-    saveHeld([...held, { id: crypto.randomUUID(), at: Date.now(), cart, billDisc, reason, customer }]);
-    setCart([]); setReceived(''); setTerms('now'); setCustomer(null); setSplit(null); setGuests(null);
+    saveHeld([...held, { id: crypto.randomUUID(), at: Date.now(), cart, billDisc, reason, customer, booking }]);
+    emptyCart(); setReceived(''); setTerms('now'); setCustomer(null); setSplit(null); setGuests(null);
   };
   const recall = (h) => {
     if (cart.length) return;
     // today's prices and stock details, with what the buyer chose
     setCart(h.cart.map((l) => ({ ...l, ...products.find((p) => p.id === l.id), key: l.key, sellUnit: l.sellUnit, qty: l.qty, disc: l.disc })));
-    setBillDisc(h.billDisc); setReason(h.reason); setCustomer(h.customer);
+    setBillDisc(h.billDisc); setReason(h.reason); setCustomer(h.customer); setBooking(h.booking || null);
     saveHeld(held.filter((x) => x.id !== h.id));
   };
+
+  // ── Booking being billed (service businesses) ────────────────────────────
+  const [booking, setBooking] = useState(null);
+  const location = useLocation(); const navigate = useNavigate();
+  const incoming = location.state?.booking;
+  useEffect(() => {
+    if (!incoming || !products.length) return;
+    const { lines, unbilled } = billLines(incoming);
+    const items = lines.flatMap(({ productId, qty }) => {
+      const p = products.find((x) => x.id === productId); const unit = p && baseUnit(p);
+      return p ? [{ ...p, key: `${p.id}|${unit}`, sellUnit: unit, qty, disc: { mode: 'ugx', value: '' } }] : [];
+    });
+    setCart(items); setTerms('now'); setSplit(null); setGuests(null); setReceived('');
+    setBooking({ id: incoming.id, name: incoming.name, phone: incoming.phone, deposits: depositsByMethod(incoming), unbilled, missing: lines.length - items.length });
+    navigate(location.pathname, { replace: true, state: null });   // going back must not load it twice
+  }, [incoming, products]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ── Intelligence: past sales drive "often bought together" ───────────────
+  const [history, setHistory] = useState([]); const [rxSeen, setRxSeen] = useState(false);
+  useEffect(() => onSnapshot(query(collection(getFirestore(), 'sales'), where('uid', '==', biz.ownerUid), orderBy('createdAt', 'desc'), limit(300)),
+    (s) => setHistory(s.docs.map((d) => d.data())), () => setHistory([])), [biz.ownerUid]);   // no access: simply no suggestions
+  useEffect(() => { if (!cart.length) setRxSeen(false); }, [cart.length]);
 
   const flush = useCallback(async () => {
     if (!biz.uid || biz.loading || syncing) return;
@@ -89,6 +116,11 @@ export default function POS({ biz, branchId = 'main' }) {
         // Only a sale or payment that can never succeed is dropped; anything else (offline, permissions) stays queued.
         if (![400, 404, 409].includes(e.status)) { setFailed(`Sales not synced yet: ${e.message}`); break; }
         setFailed(`A ${queue[0].type === 'payment' ? 'payment' : 'sale'} was rejected: ${e.message}`);
+        queue = loadQ().slice(1); saveQ(queue); setPending(queue.length); continue;
+      }
+      if (queue[0].bookingId) {   // only once the sale is really saved
+        setDoc(doc(getFirestore(), 'bookings', queue[0].bookingId), { uid: biz.ownerUid, branchId: queue[0].branchId, saleId: queue[0].saleId, status: 'done', checkedOut: true, billedAt: Date.now() }, { merge: true })
+          .catch((e) => setFailed(`Sale saved, but the booking could not be marked as billed: ${e.message}`));
       }
       queue = loadQ().slice(1); saveQ(queue); setPending(queue.length);
     }
@@ -136,7 +168,7 @@ export default function POS({ biz, branchId = 'main' }) {
 
   const keyOf = (id, unit) => `${id}|${unit}`;
   const setQty = (key, qty) => setCart((c) => c.map((l) => l.key === key ? { ...l, qty } : l));
-  const remove = (key) => setCart((c) => c.filter((l) => l.key !== key));
+  const remove = (key) => { if (cart.length === 1) setBooking(null); setCart((c) => c.filter((l) => l.key !== key)); };
   const setDisc = (key, disc) => setCart((c) => c.map((l) => l.key === key ? { ...l, disc } : l));
   // Change a line's unit (pc -> box). Boxes, sacks and packets are whole numbers; the same item in the same unit merges into one line.
   const setUnit = (key, unit) => setCart((c) => {
@@ -149,21 +181,30 @@ export default function POS({ biz, branchId = 'main' }) {
   });
 
   const credit = terms !== 'now';
-  const byGuest = terms === 'now' && guests !== null;
+  // Deposits already taken on a booking pay part of the bill; `payable` is what is left to collect now.
+  const depositTenders = [];
+  if (booking) {
+    let room = total;
+    for (const [m, a] of Object.entries(booking.deposits)) { const use = Math.min(a, room); if (use > 0) depositTenders.push({ method: m, amount: use }); room -= use; }
+  }
+  const depositUsed = depositTenders.reduce((s, x) => s + x.amount, 0);
+  const depositExtra = booking ? Object.values(booking.deposits).reduce((s, a) => s + a, 0) - depositUsed : 0;
+  const payable = total - depositUsed;
+  const byGuest = terms === 'now' && !depositUsed && guests !== null;
   const owes = byGuest ? guestTotals(priced.rows.map((r) => ({ key: r.l.key, gross: r.gross })), guests.n, guests.shares) : [];
   const parts = byGuest ? owes.map((amount, i) => ({ method: guests.methods[i] || 'cash', amount, payer: `Guest ${i + 1}` })) : split;
   const splitting = terms === 'now' && parts !== null;
   const splitSum = (parts || []).reduce((s, x) => s + Number(x.amount || 0), 0);
-  const cashNow = terms === 'now' && !splitting && method === 'cash';
+  const cashNow = terms === 'now' && !splitting && method === 'cash' && payable > 0;
   // paid = what the customer hands over today; applied = the part of it that settles this sale
-  const paid = terms === 'later' ? 0 : terms === 'part' || cashNow ? Number(received) : total;
-  const applied = Math.min(paid, total);
-  const balance = total - applied;
+  const paid = terms === 'later' ? 0 : terms === 'part' || cashNow ? Number(received) : payable;
+  const applied = Math.min(paid, payable);
+  const balance = payable - applied;
   const enough = terms === 'later' ? Boolean(customer && due)
-    : terms === 'part' ? Boolean(customer && due && received !== '' && paid > 0 && paid < total)
-    : splitting ? splitSum === total
-    : method !== 'cash' || (received !== '' && paid >= total && paid <= 100000000);
-  const change = paid - total;
+    : terms === 'part' ? Boolean(customer && due && received !== '' && paid > 0 && paid < payable)
+    : splitting ? splitSum === payable
+    : payable <= 0 || method !== 'cash' || (received !== '' && paid >= payable && paid <= 100000000);
+  const change = paid - payable;
   // Too long unsynced: stop new sales. Nothing queued is deleted.
   const oldest = loadQ()[0];
   const stale = Boolean(oldest) && Date.now() - (oldest.soldAt || oldest.paidAt) > OFFLINE_DAYS * 864e5;
@@ -181,7 +222,17 @@ export default function POS({ biz, branchId = 'main' }) {
     const parts = products.find((p) => p.id === l.productId)?.components;
     (parts?.length ? parts : [{ productId: l.productId, qty: 1 }]).forEach((c) => onHand.set(c.productId, (onHand.get(c.productId) || 0) - c.qty * l.qty));
   }));
-  const left = (p) => p.isService ? 'Service' : p.components?.length ? '' : `${formatStock(p, onHand.get(p.id) || 0)} left`;
+  const left = (p) => {
+    const can = capacityOf(p, onHand);
+    if (p.isService) return can === null ? 'Service' : `Service · supplies for ${can} more`;
+    return can !== null ? `${can} can be made` : `${formatStock(p, onHand.get(p.id) || 0)} left`;
+  };
+  const rx = biz.type?.regulated ? cart.filter(isPrescriptionOnly) : [];
+  const branchStock = stock.filter((s) => s.branchId === branchId);
+  const expired = cart.map((l) => ({ l, n: expiredQty(branchStock, l.id) })).filter((x) => x.n > 0);
+  // Pharmacies and drug shops: no sale while a batch is expired (the oldest batch leaves stock first), and no prescription medicine unchecked.
+  const unsafe = Boolean(biz.type?.regulated && (expired.length || (rx.length && !rxSeen)));
+  const suggestions = boughtTogether(history, cart.map((l) => l.id)).map((id) => products.find((p) => p.id === id)).filter((p) => p && (p.isService || p.components?.length || (onHand.get(p.id) || 0) > 0));
 
   const onCode = (code) => {
     const p = products.find((x) => x.barcode === code || x.sku === code);
@@ -197,23 +248,24 @@ export default function POS({ biz, branchId = 'main' }) {
   const queuePayment = (p) => { saveQ([...loadQ(), { type: 'payment', ...p }]); setPending(loadQ().length); setFailed(''); flush(); };
 
   async function checkout() {
-    if (!cart.length || !enough || blocked || stale) return;
+    if (!cart.length || !enough || blocked || stale || unsafe) return;
     const soldAt = Date.now();
     if (blocked) return;
     // qty is always in the item's base unit (that is what stock is kept in); unit/unitQty keep what was actually sold ("2 sack")
-    const sale = { saleId: crypto.randomUUID(), branchId, soldAt, total,
+    const sale = { saleId: crypto.randomUUID(), branchId, soldAt, total, ...(booking && { bookingId: booking.id }),
       subtotal: priced.subtotal, discount: discountTotal, ...(discountTotal > 0 && { discountReason: reason }),
       lines: priced.rows.map((r) => ({ productId: r.l.id, qty: r.pr.baseQty, unit: r.pr.unit, unitQty: r.l.qty, factor: r.pr.factor, unitPrice: r.pr.unitPrice, discount: r.discount, gross: r.gross })),
       // nothing paid today = no tender; a part payment is one tender for the amount paid
-      tenders: splitting ? parts.filter((x) => Number(x.amount) > 0).map((x) => ({ method: x.method, amount: Number(x.amount), received: Number(x.amount), soldAt, ...(x.payer && { payer: x.payer }) }))
-        : applied > 0 ? [{ method, amount: applied, received: paid, soldAt }] : [],
+      tenders: [...depositTenders.map((x) => ({ ...x, received: x.amount, soldAt, deposit: true })),
+        ...(splitting ? parts.filter((x) => Number(x.amount) > 0).map((x) => ({ method: x.method, amount: Number(x.amount), received: Number(x.amount), soldAt, ...(x.payer && { payer: x.payer }) }))
+          : applied > 0 ? [{ method, amount: applied, received: paid, soldAt }] : [])],
       // kept with the queued sale so a receipt can be printed while offline
       receipt: priced.rows.map((r) => ({ name: r.l.name, qty: r.pr.baseQty, unitQty: r.l.qty, unit: r.pr.unit, unitPrice: r.pr.unitPrice, discount: r.discount, gross: r.gross, taxCategory: r.l.taxCategory })),
       ...(credit && { credit: true, dueDate: due, customer: { id: customer.id, name: customer.name, phone: customer.phone || '' } }) };
     setLast(toReceipt(sale.saleId, { ...sale, lines: sale.receipt })); setReceived('');
     setFailed('');
     saveQ([...loadQ(), sale]); setPending(loadQ().length);
-    setCart([]); setMsg(credit ? 'Invoice recorded ✓' : 'Sale recorded ✓');           // never wait on the network (or URA) at the counter
+    emptyCart(); setMsg(credit ? 'Invoice recorded ✓' : 'Sale recorded ✓');           // never wait on the network (or URA) at the counter
     setSplit(null); setGuests(null); setTerms('now'); setCustomer(null); setDue(dayPlus(7)); setReason(DISCOUNT_REASONS[0]);
     flush(); setTimeout(() => setMsg(''), 2500);
   }
@@ -251,8 +303,15 @@ export default function POS({ biz, branchId = 'main' }) {
             <button key={h.id} type="button" onClick={() => recall(h)} className={chip}>Recall {h.customer?.name || new Date(h.at).toLocaleTimeString()} ({h.cart.length})</button>))}
         </div>
         {calc && <Calculator onUse={setReceived} />}
+        {booking && (
+          <div className="mt-2 space-y-1 rounded-xl bg-white/10 p-2 text-xs">
+            <p className="font-bold">Billing booking: {booking.name}</p>
+            {booking.unbilled > 0 && <p className="font-bold text-amber-300">UGX {booking.unbilled.toLocaleString()} on this booking has no catalogue item. Add an item for it before charging.</p>}
+            {booking.missing > 0 && <p className="font-bold text-amber-300">{booking.missing} item(s) on this booking no longer exist.</p>}
+            <button type="button" className="underline" onClick={() => { emptyCart(); setReceived(''); }}>Stop billing this booking</button>
+          </div>)}
         <ul className="my-3 space-y-2">{priced.rows.map((r) => {
-          const l = r.l; const short = !l.isService && !l.components?.length && r.pr.baseQty > (onHand.get(l.id) || 0);
+          const l = r.l; const cap = capacityOf(l, onHand); const short = cap !== null ? r.pr.baseQty > cap : !l.isService && r.pr.baseQty > (onHand.get(l.id) || 0);
           return (
           <li key={l.key} className="space-y-1 text-sm">
             <div className="flex justify-between gap-2"><span>{l.name} <span className="text-xs opacity-60">{left(l)}</span></span><span>UGX {r.gross.toLocaleString()}</span></div>
@@ -269,6 +328,16 @@ export default function POS({ biz, branchId = 'main' }) {
             </div>
             {openLine === l.key && <DiscountInput label="Discount on this item" base={r.gross0} value={l.disc} onChange={(d) => setDisc(l.key, d)} />}
           </li>); })}</ul>
+        {suggestions.length > 0 && (
+          <div className="mb-3">
+            <p className="text-xs opacity-70">Often bought together</p>
+            <div className="flex flex-wrap gap-2">{suggestions.map((p) => <button key={p.id} type="button" onClick={() => add(p)} className={chip}>+ {p.name}</button>)}</div>
+          </div>)}
+        {expired.map(({ l, n }) => <p key={l.key} className="mb-1 text-xs font-bold text-red-400">{l.name}: {n} {baseUnit(l)} in stock has expired. {biz.type?.regulated ? 'Write it off under Stock life-cycle before selling.' : 'Check the batch you hand over.'}</p>)}
+        {rx.length > 0 && (
+          <label className="mb-3 flex items-start gap-2 rounded-xl border border-amber-300 p-2 text-xs font-bold text-amber-300">
+            <input type="checkbox" checked={rxSeen} onChange={(e) => setRxSeen(e.target.checked)} />
+            <span>Prescription only: {rx.map((l) => l.name).join(', ')}. I have seen a valid prescription.</span></label>)}
         {cart.length > 0 && (
           <div className="mb-3 space-y-2">
             <button type="button" aria-expanded={billOpen} onClick={() => setBillOpen(!billOpen)} className={`${chip} w-full`}>{priced.bill > 0 ? `Bill discount −UGX ${priced.bill.toLocaleString()}` : 'Buyer is haggling? Discount the whole bill'}</button>
@@ -293,7 +362,13 @@ export default function POS({ biz, branchId = 'main' }) {
               <input type="date" value={due} min={dayPlus(0)} onChange={(e) => setDue(e.target.value)} className="mt-1 w-full rounded-xl bg-white p-2 text-black" />
             </label>
           </div>)}
-        {terms === 'now' && cart.length > 0 && (
+        {depositUsed > 0 && (
+          <div className="mb-3 rounded-xl bg-white/10 p-2 text-sm">
+            <div className="flex justify-between"><span>Deposit already paid</span><span>−UGX {depositUsed.toLocaleString()}</span></div>
+            <div className="flex justify-between font-black"><span>To collect</span><span>UGX {payable.toLocaleString()}</span></div>
+          </div>)}
+        {depositExtra > 0 && <p className="mb-3 text-xs font-bold text-amber-300">The deposit is UGX {depositExtra.toLocaleString()} more than the bill. Refund the difference.</p>}
+        {terms === 'now' && !depositUsed && cart.length > 0 && (
           <label className="mb-2 flex items-center gap-2 text-sm"><input type="checkbox" checked={byGuest} onChange={(e) => { setSplit(null); setGuests(e.target.checked ? { n: 2, shares: {}, methods: {} } : null); }} />Split bill by guest or item</label>)}
         {byGuest && cart.length > 0 && <GuestSplit rows={priced.rows} totals={owes} value={guests} onChange={setGuests} />}
         {terms === 'now' && !byGuest && cart.length > 0 && (
@@ -309,9 +384,9 @@ export default function POS({ biz, branchId = 'main' }) {
                 <input inputMode="numeric" aria-label="Amount" value={x.amount ? Number(x.amount).toLocaleString('en-US') : ''} onChange={(e) => set({ amount: e.target.value.replace(/\D/g, '') })} className="w-full rounded-xl bg-white p-2 font-bold text-black" />
               </div>); })}
             <button type="button" onClick={() => setSplit([...split, { method: 'card', amount: '' }])} className="text-xs underline">Add method</button>
-            <p className="text-sm font-bold">{splitSum === total ? 'Amounts match the total' : splitSum < total ? `Remaining: UGX ${(total - splitSum).toLocaleString()}` : `Over by UGX ${(splitSum - total).toLocaleString()}`}</p>
+            <p className="text-sm font-bold">{splitSum === payable ? 'Amounts match the total' : splitSum < payable ? `Remaining: UGX ${(payable - splitSum).toLocaleString()}` : `Over by UGX ${(splitSum - payable).toLocaleString()}`}</p>
           </div>)}
-        {terms !== 'later' && !splitting && (
+        {terms !== 'later' && !splitting && payable > 0 && (
           <select aria-label="Payment method" value={method} onChange={(e) => setMethod(e.target.value)} className="mb-3 w-full rounded-xl bg-white/10 p-2 text-sm">
             {Object.entries(METHODS).map(([v, l]) => <option key={v} value={v} className="text-black">{l}</option>)}</select>)}
         {(cashNow || terms === 'part') && cart.length > 0 && (
@@ -319,15 +394,15 @@ export default function POS({ biz, branchId = 'main' }) {
             <label className="block text-sm">{terms === 'part' ? 'Amount paid now (UGX)' : 'Amount received (UGX)'}
               <input type="text" inputMode="numeric" value={received ? Number(received).toLocaleString('en-US') : ''} onChange={(e) => setReceived(e.target.value.replace(/\D/g, ''))} className="mt-1 w-full rounded-xl bg-white p-2 text-lg font-bold text-black" />
             </label>
-            {cashNow && <button type="button" onClick={() => setReceived(String(total))} className="text-xs underline">Exact amount</button>}
+            {cashNow && <button type="button" onClick={() => setReceived(String(payable))} className="text-xs underline">Exact amount</button>}
             {received !== '' && (terms === 'part'
               ? <p className={`text-xl font-black ${enough ? 'text-radi-orange' : 'text-red-400'}`}>{enough ? `On credit: UGX ${balance.toLocaleString()}` : 'Must be less than the total'}</p>
               : <p className={`text-xl font-black ${enough ? 'text-green-400' : 'text-red-400'}`}>
                 {change < 0 ? `Short by UGX ${(-change).toLocaleString()}` : enough ? `Change: UGX ${change.toLocaleString()}` : 'Check the amount'}</p>)}
           </div>)}
-        {terms === 'later' && cart.length > 0 && <p className="mb-3 text-sm font-bold text-radi-orange">On credit: UGX {total.toLocaleString()}</p>}
-        <button onClick={checkout} disabled={!cart.length || !enough || blocked || stale} className="w-full rounded-2xl bg-radi-orange p-3 font-black shadow-orange disabled:opacity-40">
-          {terms === 'later' ? `Create invoice, UGX ${total.toLocaleString()}` : terms === 'part' ? 'Record part payment' : `Charge UGX ${total.toLocaleString()}`}</button>
+        {terms === 'later' && cart.length > 0 && <p className="mb-3 text-sm font-bold text-radi-orange">On credit: UGX {payable.toLocaleString()}</p>}
+        <button onClick={checkout} disabled={!cart.length || !enough || blocked || stale || unsafe} className="w-full rounded-2xl bg-radi-orange p-3 font-black shadow-orange disabled:opacity-40">
+          {terms === 'later' ? `Create invoice, UGX ${total.toLocaleString()}` : terms === 'part' ? 'Record part payment' : `Charge UGX ${payable.toLocaleString()}`}</button>
         {stale && <p className="mt-2 text-sm font-bold text-red-400">Sales have waited over {OFFLINE_DAYS} days to sync. Connect to the internet to keep selling.</p>}
         {credit && cart.length > 0 && !customer && <p className="mt-2 text-center text-xs opacity-70">Choose a customer to continue</p>}
         {last && !cart.length && (

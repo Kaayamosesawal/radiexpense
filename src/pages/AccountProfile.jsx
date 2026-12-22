@@ -7,7 +7,7 @@ import { printProfileWithTerms } from '../lib/profilePdf.js';
 import { saveEfrisSettings } from '../lib/store.js';
 import { authMessage, changePassword, logoutEverywhere, updateProfile } from '../firebase/accounts.js';
 import { createMember, deleteMember, listActivity, listTeam, resetMemberPassword, updateMember } from '../firebase/teamApi.js';
-import { BUSINESS_TYPES, TIERS } from '../../shared/tiers.js';
+import { BUSINESS_TYPES, SECTORS, TIERS, sectorOf, typesIn } from '../../shared/tiers.js';
 import { MODULES } from '../../shared/teamAccess.js';
 import { GROUPS } from '../lib/activity.js';
 import { PLANS, hasFeature, planOf } from '../../shared/plans.js';
@@ -86,7 +86,7 @@ function ProfileSection({ user, profile, biz, pro }) {
       title: `${profile.businessName || 'Account'} profile`, subtitle: 'Account details',
       rows: [
         ...Object.entries(LABELS).map(([k, l]) => [l, profile[k]]),
-        ['Email', profile.email], ['Business type', BUSINESS_TYPES[profile.businessType]?.label],
+        ['Email', profile.email], ['Registered as', SECTORS[sectorOf(profile.businessType)].label], ['Business type', BUSINESS_TYPES[profile.businessType]?.label],
         ['Plan', pro ? `Pro · ${TIERS[biz.owner.tier]?.label || 'Pro'}` : 'Free'],
         ...(pro && exp ? [['Active until', exp.toLocaleDateString('en-UG', { dateStyle: 'long' })]] : []),
       ],
@@ -107,12 +107,13 @@ function ProfileSection({ user, profile, biz, pro }) {
         <form onSubmit={save} className="grid gap-3 sm:grid-cols-2" noValidate>
           {Object.keys(LABELS).map((k) => <Field key={k} label={LABELS[k]}><input className={inputCls} value={form[k] || ''} onChange={(e) => setForm({ ...form, [k]: e.target.value })} /></Field>)}
           <Field label="Business type"><select className={inputCls} value={form.businessType} onChange={(e) => setForm({ ...form, businessType: e.target.value })}>
-            {Object.entries(BUSINESS_TYPES).map(([k, t]) => <option key={k} value={k}>{t.label}</option>)}</select></Field>
+            {typesIn(sectorOf(profile.businessType)).map(([k, t]) => <option key={k} value={k}>{t.label}</option>)}</select></Field>
           <div className="flex gap-2 sm:col-span-2"><button type="button" className={btn.outline} disabled={busy} onClick={() => setForm(null)}>Cancel</button><button className={btn.primary} disabled={busy}>{busy ? 'Saving…' : 'Save changes'}</button></div>
         </form>
       ) : (
         <dl className="grid gap-3 text-sm sm:grid-cols-2">
           <div><dt className="text-xs text-gray-500">Email (login)</dt><dd className="break-all">{profile.email}</dd></div>
+          <div><dt className="text-xs text-gray-500">Registered as</dt><dd>{SECTORS[sectorOf(profile.businessType)].label}</dd></div>
           <div><dt className="text-xs text-gray-500">Business type</dt><dd>{BUSINESS_TYPES[profile.businessType]?.label || '—'}</dd></div>
           {Object.entries(LABELS).filter(([k]) => profile[k]).map(([k, l]) => <div key={k}><dt className="text-xs text-gray-500">{l}</dt><dd className="break-words">{profile[k]}</dd></div>)}
           {!profile.brn && <div className="sm:col-span-2"><dt className="text-xs text-gray-500">BRN / ERN (URSB)</dt><dd className="text-gray-400">Not added. Press Edit if your business is registered with URSB.</dd></div>}

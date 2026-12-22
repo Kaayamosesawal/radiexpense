@@ -1,7 +1,8 @@
+import { collection, query, where } from 'firebase/firestore';
 import { useEffect, useState } from 'react';
 import { getAuth, onAuthStateChanged } from 'firebase/auth';
 import { getFirestore, doc, onSnapshot } from 'firebase/firestore';
-import { can, isProActive, limitsFor, roleOfLink } from '../../shared/tiers.js';
+import { can, isProActive, limitsFor, roleOfLink, sectorOf, typeOf } from '../../shared/tiers.js';
 
 export const API = import.meta.env.VITE_API_URL || 'http://localhost:4000';
 
@@ -31,18 +32,36 @@ export function useBusiness() {
     const stop = onAuthStateChanged(getAuth(), (u) => {
       clear();
       if (!u) return setS({ loading: false });
-      let link = null, ownerDoc = null, error = '', ownerUnsub = null;
-      const push = () => setS({
-        loading: false, error, uid: u.uid, ownerUid: link?.ownerUid || u.uid, role: roleOfLink(link),            // 'owner', or the team member's access areas / role: never defaults a team member to owner
-        owner: ownerDoc || {}, isPro: isProActive(ownerDoc), limits: limitsFor(ownerDoc),
-      });
+      let link = null, ownerDoc = null, error = '', ownerUnsub = null, branches = null, branchUnsub = null, assigns = null, assignUnsub = null;
+      const push = () => {
+        const multi = isProActive(ownerDoc) && ['gold', 'platinum'].includes(ownerDoc?.tier);
+        const extra = ownerDoc?.extraBranchesUntil?.toDate?.() > new Date() ? ownerDoc.extraBranches || 0 : 0;
+        const max = (ownerDoc?.tier === 'platinum' ? 4 : 2) + extra;
+        const list = multi ? (branches || []).filter((b) => Number(b.id.split('_').pop()) < max) : [];
+        const role = roleOfLink(link);
+        let saved = null; try { saved = localStorage.getItem(`radi.branch.${u.uid}`); } catch { /* private mode */ }
+        const wanted = role === 'owner' ? saved : assigns?.[u.uid];
+        setS({
+        loading: multi && (branches === null || assigns === null), branches: list, extraBranches: extra, assignments: assigns || {}, error, uid: u.uid, ownerUid: link?.ownerUid || u.uid, role: roleOfLink(link),            // 'owner', or the team member's access areas / role: never defaults a team member to owner
+        owner: ownerDoc || {}, branchId: list.some((b) => b.id === wanted) ? wanted : 'main', type: typeOf(ownerDoc?.businessType), sector: sectorOf(ownerDoc?.businessType), isPro: isProActive(ownerDoc), limits: limitsFor(ownerDoc),
+        });
+      };
       const watchOwner = (ownerUid) => {
-        ownerUnsub?.();
+        ownerUnsub?.(); branchUnsub?.(); assignUnsub?.();
+        const failed = () => { assigns = {}; push(); };
+        assignUnsub = ownerUid === u.uid
+          ? onSnapshot(query(collection(db, 'branchStaff'), where('uid', '==', ownerUid)),
+            (q) => { assigns = Object.fromEntries(q.docs.map((d) => [d.id, d.data().branchId])); push(); }, failed)
+          : onSnapshot(doc(db, 'branchStaff', u.uid),
+            (d) => { assigns = d.exists() ? { [u.uid]: d.data().branchId } : {}; push(); }, failed);
+        branchUnsub = onSnapshot(query(collection(db, 'branches'), where('uid', '==', ownerUid)),
+          (q) => { branches = q.docs.map((d) => ({ ...d.data(), id: d.id })); push(); },
+          () => { branches = []; push(); });
         ownerUnsub = onSnapshot(doc(db, 'users', ownerUid),
           (d) => { ownerDoc = d.data() || {}; error = ''; push(); },
           () => { ownerDoc = {}; error = 'Could not load your business profile. Deploy the latest Firestore rules (firebase deploy --only firestore).'; push(); });
       };
-      subs.push(() => ownerUnsub?.());
+      subs.push(() => { ownerUnsub?.(); branchUnsub?.(); assignUnsub?.(); });
       subs.push(onSnapshot(doc(db, 'staffLinks', u.uid),
         (d) => { link = d.exists() ? d.data() : null; watchOwner(link?.ownerUid || u.uid); },
         () => { link = null; watchOwner(u.uid); }));          // denied/missing → treat as the owner

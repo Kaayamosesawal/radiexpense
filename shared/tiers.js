@@ -86,15 +86,39 @@ export const can = (role, perm) => { const p = permissionsOf(role); return p.has
 export const isOwnerRole = (role) => role === 'owner';
 export const roleLabel = (role) => (Array.isArray(role) ? role.map((r) => MODULES[r]?.label || r).join(' + ') : String(role || ''));
 
-// ── Business-type presets (inventory fields the user can still customise) ───
-export const BUSINESS_TYPES = {
-  pharmacy:   { label: 'Pharmacy',        trackBatch: true,  defaultTax: 'exempt',   fields: ['genericName', 'strength', 'dosageForm', 'prescriptionOnly'] },
-  restaurant: { label: 'Restaurant',      trackBatch: false, defaultTax: 'standard', fields: ['menuCategory', 'recipe', 'prepStation'], recipes: true },
-  cafe:       { label: 'Café',            trackBatch: false, defaultTax: 'standard', fields: ['menuCategory', 'recipe', 'size'], recipes: true },
-  retail:     { label: 'Retail shop',     trackBatch: false, defaultTax: 'standard', fields: ['brand', 'size', 'color'] },
-  supermarket:{ label: 'Supermarket',     trackBatch: true,  defaultTax: 'standard', fields: ['brand', 'aisle', 'weighed'] },
-  wholesale:  { label: 'Wholesale shop',  trackBatch: false, defaultTax: 'standard', fields: ['brand'], uom: true },   // pack sizes and wholesale prices are now real item settings (Selling units, Wholesale prices)
+// ── Sectors and business-type presets ───────────────────────────────────────
+// Every account is either a physical goods dealer or a service provider. The sector is DERIVED from businessType
+// (nothing extra is stored), so existing accounts and database rules keep working.
+export const SECTORS = {
+  goods:   { label: 'Physical goods dealer', hint: 'Retail, wholesale, supermarket, pharmacy, drug shop' },
+  service: { label: 'Service provider',      hint: 'Hotel, lodge, salon, restaurant, café, clinic' },
 };
+
+const PHARMA = { trackBatch: true, defaultTax: 'exempt', regulated: true, fields: ['genericName', 'strength', 'dosageForm', 'prescriptionOnly'] };
+const LODGING = { sector: 'service', trackBatch: false, defaultTax: 'standard', fields: ['roomType', 'capacity'],
+  booking: { mode: 'hotel', title: 'Rooms & Stays', resource: 'Room', nights: true, needsService: true, service: 'Room / rate', charge: 'Add to room bill' } };
+const DINING = { sector: 'service', trackBatch: false, defaultTax: 'standard', recipes: true,
+  booking: { mode: 'restaurant', title: 'Tables & Orders', resource: 'Table', kitchen: true, service: 'Package (optional)', charge: 'Add to order' } };
+
+export const BUSINESS_TYPES = {
+  retail:      { label: 'Retail shop',    sector: 'goods', trackBatch: false, defaultTax: 'standard', fields: ['brand', 'size', 'color'] },
+  wholesale:   { label: 'Wholesale shop', sector: 'goods', trackBatch: false, defaultTax: 'standard', fields: ['brand'], uom: true, wholesale: true },
+  supermarket: { label: 'Supermarket',    sector: 'goods', trackBatch: true,  defaultTax: 'standard', fields: ['brand', 'aisle', 'weighed'] },
+  pharmacy:    { label: 'Pharmacy',       sector: 'goods', ...PHARMA },
+  drugshop:    { label: 'Drug shop',      sector: 'goods', ...PHARMA },
+  hotel:       { label: 'Hotel', ...LODGING },
+  lodge:       { label: 'Lodge', ...LODGING },
+  salon:       { label: 'Salon / barbershop', sector: 'service', trackBatch: false, defaultTax: 'standard', fields: ['menuCategory'],
+    booking: { mode: 'salon', title: 'Appointments', resource: 'Stylist / chair', needsService: true, service: 'Service', charge: 'Add service or product', rebook: true } },
+  restaurant:  { label: 'Restaurant', ...DINING, fields: ['menuCategory', 'prepStation'] },
+  cafe:        { label: 'Café',       ...DINING, fields: ['menuCategory', 'size'] },
+  clinic:      { label: 'Clinic',     sector: 'service', trackBatch: true, defaultTax: 'exempt', fields: ['menuCategory'],
+    booking: { mode: 'clinic', title: 'Patient Appointments', resource: 'Clinician / room', claims: true, needsService: true, service: 'Service', charge: 'Add to patient bill', rebook: true } },
+};
+
+export const typeOf = (key) => BUSINESS_TYPES[key] || BUSINESS_TYPES.retail;
+export const sectorOf = (key) => typeOf(key).sector;
+export const typesIn = (sector) => Object.entries(BUSINESS_TYPES).filter(([, t]) => t.sector === sector);
 
 // ── Excel import: canonical columns + header aliases ────────────────────────
 export const IMPORT_COLUMNS = [
@@ -111,6 +135,7 @@ export const IMPORT_COLUMNS = [
   { key: 'units',        aliases: ['selling units', 'extra units', 'pack units', 'packaging'] },
   { key: 'tiers',        aliases: ['wholesale prices', 'wholesale tiers', 'bulk prices', 'price tiers'] },
   { key: 'taxCategory',  aliases: ['tax', 'vat', 'tax category'] },
+  { key: 'kind',         aliases: ['item type', 'service or product', 'kind'] },
   { key: 'batch',        aliases: ['batch', 'batch no', 'lot'] },
   { key: 'expiry',       aliases: ['expiry', 'expiry date', 'exp', 'expires'] },
 ];

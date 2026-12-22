@@ -29,14 +29,15 @@ function deduct(stock, qty) {
 export async function saveProduct(biz, b) {
   need(biz, 'manage_inventory');
   const uid = biz.ownerUid;
-  const name = String(b.name || '').trim(), price = Number(b.price), cost = Number(b.cost || 0), qty = Number(b.openingQty || 0);
+  const name = String(b.name || '').trim(), price = Number(b.price), cost = Number(b.cost || 0), qty = b.isService ? 0 : Number(b.openingQty || 0);
+  const isService = !!b.isService, minutes = Math.max(0, Math.round(Number(b.minutes) || 0));
   if (name.length < 2) throw err(400, 'Item name is required');
   if (!(price >= 0)) throw err(400, 'Enter a valid selling price');
   if (!(cost >= 0) || !(qty >= 0)) throw err(400, 'Cost and quantity cannot be negative');
   const taxCategory = ['standard', 'zero', 'exempt'].includes(b.taxCategory) ? b.taxCategory : 'standard';
   const custom = Object.fromEntries(Object.entries(b.custom || {}).slice(0, 20).map(([k, v]) => [String(k).slice(0, 40), String(v).slice(0, 200)]));
   const data = { uid, name, sku: String(b.sku || '').trim(), barcode: String(b.barcode || '').trim(), category: String(b.category || '').trim(),
-    unit: String(b.unit || 'pc').trim(), price, cost, taxCategory, reorderLevel: Number(b.reorderLevel || 0), custom, updatedAt: Date.now() };
+    unit: String(b.unit || 'pc').trim(), price, cost, taxCategory, reorderLevel: isService ? 0 : Number(b.reorderLevel || 0), custom, ...(b.isService !== undefined && { isService, minutes: isService ? minutes : 0 }), updatedAt: Date.now() };
 
   // Boxes / sacks / packets and wholesale prices. Left alone when the form doesn't send them, so saving from an older form can't wipe them.
   if (b.units !== undefined) data.units = cleanUnits(b.units);
@@ -92,6 +93,10 @@ export async function importProducts(biz, { rows, mapping, branchId = 'main', de
     r.name = String(r.name).trim();
     if (!(r.price >= 0)) return errors.push({ row: i + 2, error: 'Missing or invalid price' });
     r.taxCategory = normaliseTax(r.taxCategory, defaultTax);
+    if (r.kind != null) {
+      r.isService = String(r.kind).trim().toLowerCase().startsWith('serv'); delete r.kind;
+      if (r.isService) { delete r.qty; delete r.batch; delete r.expiry; r.reorderLevel = 0; }
+    }
     good.push(r);
   });
 
@@ -137,7 +142,7 @@ export async function importProducts(biz, { rows, mapping, branchId = 'main', de
  * `tenders` is money actually received. A part-paid or unpaid sale is a CREDIT sale: it needs `credit: true`, a `customer`
  * and a `dueDate`, and the unpaid rest is booked to receivables here (the client never sends a 'credit' tender).
  */
-export async function recordSale(biz, { saleId, branchId = 'main', lines, tenders, soldAt, credit = false, customer = null, dueDate = null, discountReason = '' }) {
+export async function recordSale(biz, { bookingId = null, saleId, branchId = 'main', lines, tenders, soldAt, credit = false, customer = null, dueDate = null, discountReason = '' }) {
   need(biz, 'sell');
   if (!saleId || !lines?.length || !tenders) throw err(400, 'saleId, lines and tenders are required');
   if (tenders.some((t) => t.method === 'credit' || !(t.amount >= 0))) throw err(400, 'Invalid payment');
@@ -150,7 +155,8 @@ export async function recordSale(biz, { saleId, branchId = 'main', lines, tender
 
     const wanted = new Map();   // bundles/recipes explode into component deductions
     lines.forEach((l, i) => {
-      const comps = prods[i].components?.length ? prods[i].components : [{ productId: prods[i].id, qty: 1 }];
+      // A service holds no stock of its own: only the supplies linked to it (if any) are used up.
+      const comps = prods[i].components?.length ? prods[i].components : prods[i].isService ? [] : [{ productId: prods[i].id, qty: 1 }];
       comps.forEach((c) => wanted.set(c.productId, (wanted.get(c.productId) || 0) + c.qty * l.qty));
     });
     const ids = [...wanted.keys()];
@@ -187,7 +193,7 @@ export async function recordSale(biz, { saleId, branchId = 'main', lines, tender
       }
       const gross = list - discount, s = L.splitVat(gross, p.taxCategory);   // VAT is worked out on what the customer really pays
       net += s.net; vat += s.vat; total += gross; subtotal += list;
-      return { productId: p.id, name: p.name, qty: l.qty, ...(unit && { unit, unitQty, factor }), unitPrice, discount, gross, net: s.net, vat: s.vat, taxCategory: p.taxCategory || 'standard', overridden };
+      return { productId: p.id, name: p.name, ...(p.isService && { isService: true }), qty: l.qty, ...(unit && { unit, unitQty, factor }), unitPrice, discount, gross, net: s.net, vat: s.vat, taxCategory: p.taxCategory || 'standard', overridden };
     });
 
     const writes = ids.map((pid, i) => {
@@ -209,7 +215,7 @@ export async function recordSale(biz, { saleId, branchId = 'main', lines, tender
     const je = L.saleEntry({ uid, branchId, saleId, tenders: owed > 0 ? [...tenders, { method: 'credit', amount: owed }] : tenders, net, vat, cogs, actor: { uid: biz.uid } });
     const now = Date.now();
     const discountTotal = subtotal - total;
-    const sale = { uid, branchId, cashierUid: biz.uid, lines: saleLines, net, vat, total, cogs, tenders,
+    const sale = { uid, branchId, ...(bookingId && { bookingId }), cashierUid: biz.uid, lines: saleLines, net, vat, total, cogs, tenders,
       ...(discountTotal > 0 && { subtotal, discount: discountTotal, discountReason: String(discountReason || '').slice(0, 60) }),
       journalId: je.id, fiscalStatus: efrisOn(biz) ? 'PENDING' : 'NOT_ENABLED', createdAt: now, soldAt: Math.min(Number(soldAt) || now, now),
       paid: paidNow, balance: owed, status: owed === 0 ? 'PAID' : paidNow > 0 ? 'PARTIAL' : 'UNPAID',
@@ -401,6 +407,7 @@ export async function returnSale(biz, { returnId, saleId, lines, restock = true,
       const sp = L.splitVat(L.r0((sl.gross * l.qty) / sl.qty), sl.taxCategory);   // l.qty is in base units; gross is after any discount
       net += sp.net; vat += sp.vat;
       const st = snaps[i].exists() ? snaps[i].data() : { qty: 0, avgCost: 0 };
+      if (sl.isService) return;   // money back only: there is no stock to put back, and supplies used stay used
       const cost = L.r0(l.qty * (st.avgCost || 0)); cogs += cost;
       if (restock) tx.set(ref('stock', sid(s.branchId, l.productId)), { uid, branchId: s.branchId, productId: l.productId, qty: st.qty + l.qty, updatedAt: Date.now() }, { merge: true });
       tx.set(ref('stockMovements', `${returnId}_${i}`), { uid, branchId: s.branchId, productId: l.productId, type: 'RETURN', qty: restock ? l.qty : 0, value: cost, refId: returnId, quarantined: !restock, createdAt: Date.now() });

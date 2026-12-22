@@ -6,6 +6,7 @@ import { adjustStock } from '../../lib/store.js';
 import { DAY, EXPIRY_BANDS, MOVE_LABEL, expiryRows, fmtDate, isIncoming, isOutgoing, onHandMap, startOfToday, stockAlerts } from '../../lib/inventoryAnalytics.js';
 import { Alert, Chip, btn, inputCls } from '../../components/ui.jsx';
 import { printPdf } from '../../lib/pdf.js';
+import { holdsStock, usageMap } from '../../lib/intelligence.js';
 import { formatStock } from '../../lib/pricing.js';
 
 const TABS = [['alerts', 'Stock alerts'], ['expiry', 'Expiry'], ['in', 'Incoming'], ['out', 'Outgoing']];
@@ -20,11 +21,11 @@ export default function Lifecycle({ biz, products, stock }) {
   // Order enough for 7 days of delivery time plus 14 days of selling, at the last 30 days' rate
   const recent = useLive(() => query(collection(db, 'sales'), where('uid', '==', o), where('createdAt', '>=', startOfToday() - 29 * DAY), orderBy('createdAt', 'desc'), limit(3000)), [o]);
   const alerts = useMemo(() => {
-    const sold = new Map(); recent.items.forEach((s) => (s.lines || []).forEach((l) => sold.set(l.productId, (sold.get(l.productId) || 0) + l.qty)));
+    const sold = usageMap(recent.items, products);   // services count as the supplies they use
     const list = new Map(stockAlerts(products, onHand).map((a) => [a.p.id, a]));
     products.forEach((p) => {
       const rate = (sold.get(p.id) || 0) / 30, n = onHand.get(p.id) || 0;
-      if (!rate || p.components?.length) return;
+      if (!rate || !holdsStock(p)) return;
       const old = list.get(p.id);
       if (old || n / rate <= lead) list.set(p.id, { p, n, status: old?.status || (n <= 0 ? 'out' : 'low'), suggest: Math.max(old?.suggest || 0, Math.ceil(rate * (lead + 14) - n)) });
     });

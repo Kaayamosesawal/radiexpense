@@ -1,10 +1,10 @@
 import { collection, query, where } from 'firebase/firestore';
 import { useMemo, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { saveProduct } from '../lib/store.js';
 import { db } from '../firebase/config.js';
 import { useBusiness } from '../lib/business.js';
 import { useLive, ugx } from '../hooks/useLive.js';
-import { BUSINESS_TYPES } from '../../shared/tiers.js';
 import BarcodeLabel from '../features/inventory/BarcodeLabel.jsx';
 import CameraScanner from '../components/CameraScanner.jsx';
 import { newBarcode } from '../lib/barcode.js';
@@ -17,12 +17,14 @@ import { downloadShelfLabels } from '../features/inventory/labelSheet.js';
 import ItemsTable from '../features/inventory/ItemsTable.jsx';
 import RestockModal from '../features/inventory/RestockModal.jsx';
 import Payables from '../features/inventory/Payables.jsx';
+import Insights from '../features/inventory/Insights.jsx';
+import { holdsStock } from '../lib/intelligence.js';
 import ProGate from '../features/inventory/ProGate.jsx';
 import { exportInventory } from '../lib/exportInventory.js';
 import { daysLeft, nextExpiryMap, onHandMap, stockAlerts } from '../lib/inventoryAnalytics.js';
 import { Alert, Field, Modal, btn, inputCls } from '../components/ui.jsx';
 
-const BLANK = { name: '', sku: '', barcode: '', category: '', unit: 'pc', price: '', cost: '', openingQty: '', batch: '', expiry: '', reorderLevel: '', variants: '', units: [], tiers: [], components: [], taxCategory: 'standard', custom: {} };
+const BLANK = { name: '', sku: '', barcode: '', category: '', unit: 'pc', price: '', cost: '', openingQty: '', batch: '', expiry: '', reorderLevel: '', variants: '', units: [], tiers: [], components: [], taxCategory: 'standard', custom: {}, isService: false, minutes: '' };
 
 export default function InventoryPage() {
   const biz = useBusiness(); const o = biz.ownerUid;
@@ -32,8 +34,9 @@ export default function InventoryPage() {
   const [note, setNote] = useState({ kind: 'success', text: '' }); const [showImport, setShowImport] = useState(false);
   const [label, setLabel] = useState(null); const [scanning, setScanning] = useState(false);
   const [restock, setRestock] = useState(null);   // null = closed, { productId? } = open
-  const [tab, setTab] = useState('items'); const [filter, setFilter] = useState('all');
-  const type = BUSINESS_TYPES[biz.owner?.businessType] || BUSINESS_TYPES.retail;
+  const [tab, setTab] = useState(useLocation().state?.tab || 'items'); const [filter, setFilter] = useState('all');
+  const type = biz.type || { fields: [] }, service = biz.sector === 'service';
+  const stocked = products.items.filter(holdsStock);   // services and recipes hold no stock of their own
 
   const onHand = useMemo(() => onHandMap(stock.items), [stock.items]);
   const nextExpiry = useMemo(() => nextExpiryMap(stock.items), [stock.items]);
@@ -59,7 +62,7 @@ export default function InventoryPage() {
     e.preventDefault(); setBusy(true); setNote({ text: '' });
     try {
       // Items without a barcode get one; a manufacturer's barcode is kept.
-      const barcode = String(form.barcode || '').trim() || newBarcode(new Set(products.items.map((p) => p.barcode)));
+      const barcode = String(form.barcode || '').trim() || (form.isService ? '' : newBarcode(new Set(products.items.map((p) => p.barcode))));
       // "S, M, L" makes one item per variant, each with its own barcode and stock
       const variants = form.id ? [] : [...new Set(String(form.variants || '').split(',').map((v) => v.trim()).filter(Boolean))];
       let created = false;
@@ -72,37 +75,41 @@ export default function InventoryPage() {
         }
       } else ({ created } = await saveProduct(biz, { ...form, barcode }));
       setForm(null); setScanning(false); setNote({ kind: 'success', text: 'Item saved.' });
-      if (created) setLabel({ name: form.name, price: form.price, barcode });
+      if (created && barcode) setLabel({ name: form.name, price: form.price, barcode });
     }
     catch (x) { setNote({ kind: 'error', text: x.message }); }
     setBusy(false);
   };
   const edit = (p) => setForm({ ...BLANK, ...p, custom: p.custom || {} });
-  const add = () => setForm({ ...BLANK, taxCategory: type.defaultTax });
+  const add = (isService = false) => setForm({ ...BLANK, taxCategory: type.defaultTax, isService, unit: isService ? (type.booking?.nights ? 'night' : 'service') : 'pc' });
 
   return (
     <div className="space-y-4 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="text-xl font-black">Inventory <span className="text-sm font-normal text-gray-400">{products.items.length}{biz.isPro ? '' : ` / ${biz.limits.products}`} items</span></h1>
+        <h1 className="text-xl font-black">{service ? 'Services & Supplies' : 'Inventory'} <span className="text-sm font-normal text-gray-400">{products.items.length}{biz.isPro ? '' : ` / ${biz.limits.products}`} items</span></h1>
         <div className="flex flex-wrap gap-2">
           {biz.isPro && <button className={btn.outline} disabled={!products.items.length} onClick={() => exportInventory({ products: products.items, info })}>Export Excel</button>}
           <button className={btn.outline} disabled={!rows.some((p) => p.barcode)} onClick={() => downloadShelfLabels(rows)}>Shelf labels</button>
-          <button className={btn.outline} disabled={!products.items.length} onClick={() => setRestock({})}>Restock</button>
-          <button className={btn.outline} onClick={() => setShowImport(!showImport)}>Import Excel{!biz.isPro && ' 🔒'}</button><button className={btn.primary} onClick={add}>+ Add item</button></div>
+          <button className={btn.outline} disabled={!stocked.length} onClick={() => setRestock({})}>Restock</button>
+          <button className={btn.outline} onClick={() => setShowImport(!showImport)}>Import Excel{!biz.isPro && ' 🔒'}</button>{service && <button className={btn.primary} onClick={() => add(true)}>+ Add service</button>}<button className={service ? btn.outline : btn.primary} onClick={() => add(false)}>+ Add {service ? 'supply / product' : 'item'}</button></div>
       </div>
-      <div className="flex gap-1 rounded-2xl bg-gray-100 p-1 text-sm font-black">
-        {[['items', 'Items'], ['best', `Best sellers${biz.isPro ? '' : ' 🔒'}`], ['life', `Stock life-cycle${biz.isPro ? '' : ' 🔒'}`], ['count', `Count & write-off${biz.isPro ? '' : ' 🔒'}`], ['owed', 'Payables']].map(([k, l]) => (
+      <div className="flex gap-1 overflow-x-auto rounded-2xl bg-gray-100 p-1 text-sm font-black">
+        {[['items', 'Items'], ['smart', `Smart insights${biz.isPro ? '' : ' 🔒'}`], ['best', `${service ? 'Top services' : 'Best sellers'}${biz.isPro ? '' : ' 🔒'}`], ['life', `Stock life-cycle${biz.isPro ? '' : ' 🔒'}`], ['count', `Count & write-off${biz.isPro ? '' : ' 🔒'}`], ['owed', 'Payables']].map(([k, l]) => (
           <button key={k} onClick={() => setTab(k)} className={`flex-1 rounded-xl py-2 ${tab === k ? 'bg-white shadow' : 'text-gray-500'}`}>{l}
             {k === 'life' && biz.isPro && counts.out + counts.low + counts.expired + counts.soon > 0 && <span className="ml-1 rounded-full bg-radi-orange px-1.5 text-xs text-white">{counts.out + counts.low + counts.expired + counts.soon}</span>}</button>))}
       </div>
       <Alert kind={note.kind}>{note.text}</Alert><Alert>{biz.error || products.error}</Alert>
       {showImport && <ImportInventory biz={biz} businessType={biz.owner?.businessType || 'retail'} onDone={() => setShowImport(false)} />}
+      {tab === 'smart' && (biz.isPro ? <Insights biz={biz} products={products.items} stock={stock.items} />
+        : <ProGate title="Smart insights" points={service
+          ? ['Which supplies will run out, and how much to order', 'How many more of each service your supplies allow', 'Low-margin services and your busiest times']
+          : ['Days of stock left and how much to order', 'Items likely to expire before they sell', 'Low-margin, slow and overstocked items, and your busiest times']} />)}
       {tab === 'best' && (biz.isPro ? <BestSellers biz={biz} products={products.items} stock={stock.items} />
         : <ProGate title="Best-selling items" points={['Rank every item by revenue or units, with its % share of sales', 'A / B / C class so you know which items must never run out', 'Spot dead stock: items in stock that aren’t selling']} />)}
       {tab === 'life' && (biz.isPro ? <Lifecycle biz={biz} products={products.items} stock={stock.items} />
         : <ProGate title="Stock life-cycle tracking" points={['Expiry dates by batch: expired, ≤ 7, ≤ 30, ≤ 90 days', 'Low and out-of-stock alerts with suggested order quantities', 'Filter incoming and outgoing stock by date and type', 'One-tap write-off of expired stock']} />)}
 
-      {tab === 'count' && (biz.isPro ? <StockCount biz={biz} products={products.items} stock={stock.items} />
+      {tab === 'count' && (biz.isPro ? <StockCount biz={biz} products={stocked} stock={stock.items} />
         : <ProGate title="Stock counts and write-offs" points={['Count by category and correct differences', 'Record damaged, expired, stolen or internal-use stock']} />)}
       {tab === 'owed' && <Payables biz={biz} />}
 
@@ -121,14 +128,14 @@ export default function InventoryPage() {
           <ItemsTable rows={rows} info={info} customKeys={customKeys} ownerUid={biz.ownerUid} onOpen={edit} onRestock={(p) => setRestock({ productId: p.id })} />
         </>) : (<>
           <div className="overflow-hidden rounded-3xl bg-white shadow-premium">
-            {!rows.length && <p className="p-6 text-center text-sm text-gray-500">{products.loading ? 'Loading…' : 'No items yet. Add one, or import an Excel sheet.'}</p>}
+            {!rows.length && <p className="p-6 text-center text-sm text-gray-500">{products.loading ? 'Loading…' : service ? 'Nothing yet. Add your services (rooms, hairstyles, menu items) and the supplies they use.' : 'No items yet. Add one, or import an Excel sheet.'}</p>}
             {rows.map((p) => { const n = onHand.get(p.id) || 0; const low = p.reorderLevel > 0 && n <= p.reorderLevel; return (
               <div key={p.id} className="flex items-center gap-2 border-b p-3 last:border-0 hover:bg-orange-50">
                 <button onClick={() => edit(p)} className="flex min-w-0 flex-1 items-center justify-between gap-3 text-left">
                   <span className="min-w-0"><span className="block truncate font-bold">{p.name}</span><span className="text-xs text-gray-500">{[p.category, p.sku || p.barcode].filter(Boolean).join(' · ')}</span></span>
-                  <span className="shrink-0 text-right"><b className="block text-sm">{ugx(p.price)}</b><span className={`text-xs font-bold ${low ? 'text-red-600' : 'text-gray-500'}`}>{n} {p.unit}{low && ' · low'}</span></span>
+                  <span className="shrink-0 text-right"><b className="block text-sm">{ugx(p.price)}</b><span className={`text-xs font-bold ${low ? 'text-red-600' : 'text-gray-500'}`}>{p.isService ? 'Service' : <>{n} {p.unit}{low && ' · low'}</>}</span></span>
                 </button>
-                <button onClick={() => setRestock({ productId: p.id })} className="shrink-0 rounded-xl border-2 border-gray-200 px-3 py-1 text-xs font-black hover:border-orange-400">Restock</button>
+                {holdsStock(p) && <button onClick={() => setRestock({ productId: p.id })} className="shrink-0 rounded-xl border-2 border-gray-200 px-3 py-1 text-xs font-black hover:border-orange-400">Restock</button>}
               </div>); })}
           </div>
           <p className="text-center text-xs text-gray-500">Free plan: up to {biz.limits.products} items. <b>Pro</b> adds unlimited items, custom tables, best sellers and expiry tracking (see the tabs above).</p>
@@ -136,14 +143,16 @@ export default function InventoryPage() {
       </>)}
 
       {form && (
-        <Modal title={form.id ? 'Edit item' : 'New item'} onClose={() => { setForm(null); setScanning(false); }}>
+        <Modal title={`${form.id ? 'Edit' : 'New'} ${form.isService ? 'service' : service ? 'supply / product' : 'item'}`} onClose={() => { setForm(null); setScanning(false); }}>
           <form onSubmit={save} className="grid gap-3 sm:grid-cols-2">
             <Field label="Name" required className="sm:col-span-2"><input className={inputCls} required value={form.name} onChange={set('name')} /></Field>
             <Field label="Selling price (UGX, VAT-inclusive)" required><input className={inputCls} type="number" min="0" required value={form.price} onChange={set('price')} /></Field>
-            <Field label="Cost price (UGX)"><input className={inputCls} type="number" min="0" value={form.cost} onChange={set('cost')} /></Field>
-            {!form.id && <Field label="Opening quantity"><input className={inputCls} type="number" min="0" value={form.openingQty} onChange={set('openingQty')} /></Field>}
-            {!form.id && biz.isPro && <Field label="Batch no. (optional)"><input className={inputCls} value={form.batch} onChange={set('batch')} /></Field>}
-            {!form.id && biz.isPro && <Field label="Expiry date (optional)"><input className={inputCls} type="date" value={form.expiry} onChange={set('expiry')} /></Field>}
+            {form.isService && !type.booking?.nights && <Field label="Duration (minutes)"><input className={inputCls} type="number" min="0" value={form.minutes || ''} onChange={set('minutes')} /></Field>}
+            <Field label={form.isService ? 'Direct cost (UGX, optional)' : 'Cost price (UGX)'}><input className={inputCls} type="number" min="0" value={form.cost} onChange={set('cost')} /></Field>
+            {!form.id && !form.isService && <Field label="Opening quantity"><input className={inputCls} type="number" min="0" value={form.openingQty} onChange={set('openingQty')} /></Field>}
+            {!form.id && !form.isService && biz.isPro && <Field label="Batch no. (optional)"><input className={inputCls} value={form.batch} onChange={set('batch')} /></Field>}
+            {!form.id && !form.isService && biz.isPro && <Field label="Expiry date (optional)"><input className={inputCls} type="date" value={form.expiry} onChange={set('expiry')} /></Field>}
+            {!form.isService && (<>
             <Field label="Reorder level"><input className={inputCls} type="number" min="0" value={form.reorderLevel} onChange={set('reorderLevel')} /></Field>
             <Field label="SKU"><input className={inputCls} value={form.sku} onChange={set('sku')} /></Field>
             <div>
@@ -151,30 +160,33 @@ export default function InventoryPage() {
               <button type="button" className="text-sm font-bold underline" onClick={() => setScanning(!scanning)}>{scanning ? 'Close camera' : 'Scan with camera'}</button>
               {scanning && <CameraScanner onScan={(code) => { setForm((f) => f && { ...f, barcode: code }); setScanning(false); }} />}
             </div>
+            </>)}
             <Field label="Category"><input className={inputCls} value={form.category} onChange={set('category')} /></Field>
             <Field label="Unit"><input className={inputCls} placeholder="pc, kg, box…" value={form.unit} onChange={set('unit')} /></Field>
             <Field label="Tax"><select className={inputCls} value={form.taxCategory} onChange={set('taxCategory')}><option value="standard">Standard 18% VAT</option><option value="zero">Zero-rated</option><option value="exempt">Exempt</option></select></Field>
+            {!form.isService && (<>
             {!form.id && <Field label="Variants (optional, e.g. S, M, L)" className="sm:col-span-2"><input className={inputCls} value={form.variants} onChange={set('variants')} /></Field>}
             <UnitsEditor unit={form.unit} price={form.price} units={form.units || []} tiers={form.tiers || []} onChange={(patch) => setForm({ ...form, ...patch })} />
+            </>)}
             <div className="space-y-2 sm:col-span-2">
-              <p className="text-sm font-black">Bundle or recipe parts (leave empty for a normal item)</p>
+              <p className="text-sm font-black">{form.isService ? 'Supplies used each time (optional)' : 'Bundle or recipe parts (leave empty for a normal item)'}</p>
               {(form.components || []).map((c, i) => {
                 const change = (patch) => setForm({ ...form, components: form.components.map((x, k) => (k === i ? { ...x, ...patch } : x)) });
                 return (
                 <div key={i} className="flex gap-2">
                   <select aria-label="Part" className={inputCls} value={c.productId} onChange={(e) => change({ productId: e.target.value })}><option value="">Choose item…</option>
-                    {products.items.filter((p) => p.id !== form.id && !p.components?.length).map((p) => <option key={p.id} value={p.id}>{p.name} ({p.unit})</option>)}</select>
+                    {stocked.filter((p) => p.id !== form.id).map((p) => <option key={p.id} value={p.id}>{p.name} ({p.unit})</option>)}</select>
                   <input aria-label="Quantity used" type="number" min="0" step="any" className={`${inputCls} !w-28`} value={c.qty} onChange={(e) => change({ qty: e.target.value })} />
                   <button type="button" className="text-xs font-bold underline" onClick={() => setForm({ ...form, components: form.components.filter((_, k) => k !== i) })}>Remove</button>
                 </div>); })}
-              <button type="button" className="text-sm font-bold underline" onClick={() => setForm({ ...form, components: [...(form.components || []), { productId: '', qty: 1 }] })}>+ Add part</button>
+              <button type="button" className="text-sm font-bold underline" onClick={() => setForm({ ...form, components: [...(form.components || []), { productId: '', qty: 1 }] })}>+ Add {form.isService ? 'supply' : 'part'}</button>
             </div>
             {type.fields.map((f) => <Field key={f} label={f.replace(/([A-Z])/g, ' $1').replace(/^./, (c) => c.toUpperCase())}>
               <input className={inputCls} value={form.custom[f] || ''} onChange={(e) => setForm({ ...form, custom: { ...form.custom, [f]: e.target.value } })} /></Field>)}
-            <div className="flex gap-2 sm:col-span-2"><button type="button" className={btn.outline} onClick={() => { setForm(null); setScanning(false); }}>Cancel</button>{form.id && <button type="button" className={btn.outline} onClick={() => { setRestock({ productId: form.id }); setForm(null); setScanning(false); }}>Restock</button>}{form.id && form.barcode && <button type="button" className={btn.outline} onClick={() => { setLabel(form); setForm(null); setScanning(false); }}>Barcode label</button>}<button className={btn.primary} disabled={busy}>{busy ? 'Saving…' : 'Save item'}</button></div>
+            <div className="flex gap-2 sm:col-span-2"><button type="button" className={btn.outline} onClick={() => { setForm(null); setScanning(false); }}>Cancel</button>{form.id && !form.isService && <button type="button" className={btn.outline} onClick={() => { setRestock({ productId: form.id }); setForm(null); setScanning(false); }}>Restock</button>}{form.id && form.barcode && <button type="button" className={btn.outline} onClick={() => { setLabel(form); setForm(null); setScanning(false); }}>Barcode label</button>}<button className={btn.primary} disabled={busy}>{busy ? 'Saving…' : 'Save'}</button></div>
           </form>
         </Modal>)}
-      {restock && <RestockModal biz={biz} products={products.items} info={info} productId={restock.productId} onClose={() => setRestock(null)} onDone={(text) => { setRestock(null); setNote({ kind: 'success', text }); }} />}
+      {restock && <RestockModal biz={biz} products={stocked} info={info} productId={restock.productId} onClose={() => setRestock(null)} onDone={(text) => { setRestock(null); setNote({ kind: 'success', text }); }} />}
       {label && <Modal title="Barcode label" onClose={() => setLabel(null)}><BarcodeLabel {...label} /></Modal>}
     </div>);
 }

@@ -4,6 +4,7 @@ import { db } from '../../firebase/config.js';
 import { ugx, useLive } from '../../hooks/useLive.js';
 import { DAY, rankBestSellers, startOfToday } from '../../lib/inventoryAnalytics.js';
 import { Alert, Chip, inputCls } from '../../components/ui.jsx';
+import { holdsStock, usageMap } from '../../lib/intelligence.js';
 import { formatStock } from '../../lib/pricing.js';
 
 const LIMIT = 3000;
@@ -16,8 +17,8 @@ export default function BestSellers({ biz, products, stock }) {
   const { rows, total } = useMemo(() => rankBestSellers(sales.items, by), [sales.items, by]);
 
   // Stock that hasn't sold at all in the period, biggest cash tied up first.
-  const sold = new Set(rows.map((r) => r.productId));
-  const dead = useMemo(() => products.map((p) => {
+  const sold = usageMap(sales.items, products);   // supplies used by services count as moving
+  const dead = useMemo(() => products.filter(holdsStock).map((p) => {
     const st = stock.filter((s) => s.productId === p.id);
     return { p, n: st.reduce((a, s) => a + s.qty, 0), value: st.reduce((a, s) => a + s.qty * (s.avgCost || 0), 0) };
   }).filter((r) => r.n > 0 && !sold.has(r.p.id)).sort((a, b) => b.value - a.value).slice(0, 10), [products, stock, rows]); // eslint-disable-line

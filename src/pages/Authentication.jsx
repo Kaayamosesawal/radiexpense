@@ -3,7 +3,7 @@ import { Navigate, useLocation } from 'react-router-dom';
 import { LogIn, LogOut } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth.jsx';
 import { authMessage, lockRemainingMs, login, logout, register, createProfile, resendVerification, resetPassword } from '../firebase/accounts.js';
-import { BUSINESS_TYPES } from '../../shared/tiers.js';
+import { SECTORS, typesIn } from '../../shared/tiers.js';
 import { Alert, Field, btn, inputCls } from '../components/ui.jsx';
 import TermsViewer from '../components/Terms.jsx';
 import { TERMS_VERSION } from '../config/terms.js';
@@ -59,7 +59,7 @@ function LoginForm() {
     </form>);
 }
 
-const EMPTY = { fullName: '', businessName: '', businessType: 'retail', phone: '', address: '', district: '', tin: '', brn: '' };
+const EMPTY = { fullName: '', businessName: '', businessType: '', phone: '', address: '', district: '', tin: '', brn: '' };
 
 // existingUser: a login whose profile was never saved finishes registration here
 function RegisterForm({ existingUser, onSubmitting }) {
@@ -67,11 +67,15 @@ function RegisterForm({ existingUser, onSubmitting }) {
   const [password, setPassword] = useState(''); const [confirm, setConfirm] = useState('');
   const [agree, setAgree] = useState(false); const [error, setError] = useState(''); const [busy, setBusy] = useState(false);
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
+  const [sector, setSector] = useState('');
+  const chooseSector = (k) => { setSector(k); setForm((f) => ({ ...f, businessType: '' })); };
 
   const submit = async (e) => {
     e.preventDefault();
     let problem = '';
-    if (form.fullName.trim().length < 3) problem = 'Enter your full name.';
+    if (!sector) problem = 'Choose whether you deal in physical goods or provide services.';
+    else if (!form.businessType) problem = 'Choose your business type.';
+    else if (form.fullName.trim().length < 3) problem = 'Enter your full name.';
     else if (form.businessName.trim().length < 2) problem = 'Enter your business name.';
     else if (!phoneOk(form.phone)) problem = 'Enter a valid Ugandan phone number (e.g. 0772 123456).';
     else if (form.tin && !/^\d{10}$/.test(form.tin.trim())) problem = 'A TIN has 10 digits (or leave it blank for now).';
@@ -92,12 +96,22 @@ function RegisterForm({ existingUser, onSubmitting }) {
 
   return (
     <form onSubmit={submit} className="space-y-3" noValidate>
+      <fieldset>
+        <legend className="mb-1 text-xs font-black text-gray-600">Register as<span className="text-radi-orange"> *</span></legend>
+        <div className="grid gap-2 sm:grid-cols-2">
+          {Object.entries(SECTORS).map(([k, s]) => (
+            <label key={k} className={`cursor-pointer rounded-2xl border-2 p-3 text-sm ${sector === k ? 'border-radi-orange bg-orange-50' : 'border-gray-200'}`}>
+              <input type="radio" name="sector" className="mr-2 accent-orange-500" checked={sector === k} onChange={() => chooseSector(k)} />
+              <b>{s.label}</b><span className="mt-1 block text-xs text-gray-500">{s.hint}</span></label>))}
+        </div>
+      </fieldset>
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Your full name" required><input className={inputCls} autoComplete="name" value={form.fullName} onChange={set('fullName')} /></Field>
         <Field label="Business name" required><input className={inputCls} autoComplete="organization" value={form.businessName} onChange={set('businessName')} /></Field>
         <Field label="Business type" required>
-          <select className={inputCls} value={form.businessType} onChange={set('businessType')}>
-            {Object.entries(BUSINESS_TYPES).map(([k, t]) => <option key={k} value={k}>{t.label}</option>)}</select></Field>
+          <select className={inputCls} value={form.businessType} onChange={set('businessType')} disabled={!sector}>
+            <option value="">{sector ? 'Choose…' : 'Pick “Register as” first'}</option>
+            {typesIn(sector).map(([k, t]) => <option key={k} value={k}>{t.label}</option>)}</select></Field>
         <Field label="Phone" required><input className={inputCls} type="tel" autoComplete="tel" placeholder="0772 123456" value={form.phone} onChange={set('phone')} /></Field>
         <Field label="Address / location"><input className={inputCls} value={form.address} onChange={set('address')} /></Field>
         <Field label="District"><input className={inputCls} value={form.district} onChange={set('district')} /></Field>

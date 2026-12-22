@@ -1,8 +1,15 @@
 const sum = (list, f) => list.reduce((s, x) => s + Number(f(x) || 0), 0);
 
+/** Deposits this person received since `from`. Older bookings without a deposit ledger fall back to depositPaid. */
+export const depositsTaken = (bookings, uid, from) => bookings.flatMap((b) =>
+  b.depositLedger?.length
+    ? b.depositLedger.filter((d) => d.at >= from && (d.by || b.createdBy) === uid)
+    : b.depositPaid > 0 && b.createdAt >= from && b.createdBy === uid ? [{ amount: b.depositPaid, method: b.depositMethod || 'cash' }] : []);
+
+// Sale tenders marked `deposit` were already counted when the deposit was received.
 export const expectedCash = ({ float = 0, paidOut = 0, sales = [], payments = [], deposits = [] }) =>
   Number(float || 0) +
-  sum(sales, (s) => sum((s.tenders || []).filter((t) => t.method === 'cash'), (t) => t.amount)) +
+  sum(sales, (s) => sum((s.tenders || []).filter((t) => t.method === 'cash' && !t.deposit), (t) => t.amount)) +
   sum(payments.filter((p) => p.method === 'cash'), (p) => p.amount) +
   sum(deposits.filter((d) => d.method === 'cash'), (d) => d.amount) -
   Number(paidOut || 0);

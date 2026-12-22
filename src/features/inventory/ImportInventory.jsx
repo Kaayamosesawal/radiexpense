@@ -13,13 +13,14 @@ export function downloadTemplate(businessType = 'retail') {
     ['Column', 'How to fill it', 'Example'],
     ['unit', 'The smallest unit you count stock in (pc, kg, bottle). Opening stock, reorder level, selling price and cost price are all per this unit.', 'pc'],
     ['selling units', 'Bigger units you sell or buy in: name=pieces in one, with an optional price after @. Separate several with ;', 'box=24@48000; sack=50'],
+    ...(bt.sector === 'service' ? [['item type', 'Write “service” for services (no stock is kept); leave blank for supplies and products.', 'service']] : []),
     ['wholesale prices', 'quantity=price each. From that many of the smallest unit, each one costs the lower price. Separate several with ;', '12=1800; 100=1700'],
   ]);
   const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Inventory'); XLSX.utils.book_append_sheet(wb, help, 'How to fill');
   XLSX.writeFile(wb, `radiexpense-${businessType}-template.xlsx`);
 }
 
-const LABEL = { name: 'Item name', sku: 'SKU', barcode: 'Barcode', category: 'Category', unit: 'Unit', price: 'Selling price', cost: 'Cost price', qty: 'Opening stock', reorderLevel: 'Reorder level', taxCategory: 'Tax', batch: 'Batch no.', expiry: 'Expiry date', units: 'Selling units', tiers: 'Wholesale prices' };
+const LABEL = { name: 'Item name', sku: 'SKU', barcode: 'Barcode', category: 'Category', unit: 'Unit', price: 'Selling price', cost: 'Cost price', qty: 'Opening stock', reorderLevel: 'Reorder level', taxCategory: 'Tax', batch: 'Batch no.', expiry: 'Expiry date', kind: 'Service or product', units: 'Selling units', tiers: 'Wholesale prices' };
 
 export default function ImportInventory({ biz, businessType = 'retail', onDone }) {
   const [rows, setRows] = useState([]); const [mapping, setMapping] = useState({}); const [sheet, setSheet] = useState('');

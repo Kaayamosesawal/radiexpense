@@ -4,7 +4,7 @@ import { db } from '../firebase/config.js';
 import { useBusiness } from '../lib/business.js';
 import { listTeam } from '../firebase/teamApi.js';
 import { inputCls } from '../components/ui.jsx';
-import { buildHandoverRecord, earnings, expectedCash } from '../features/shifts/shiftLogic.js';
+import { buildHandoverRecord, depositsTaken, earnings, expectedCash } from '../features/shifts/shiftLogic.js';
 import { canInBranch } from '../lib/branchPermissions.js';
 
 const toMs = (v) =>
@@ -86,14 +86,12 @@ function Handover({ biz }) {
       const [sales, payments, bookings] = await Promise.all([
         since('sales', biz.ownerUid, from),
         since('payments', biz.ownerUid, from),
-        since('bookings', biz.ownerUid, from),
+        since('bookings', biz.ownerUid, 0),   // deposits can arrive on older bookings
       ]);
 
       const mySales = sales.filter(mine);
       const myPayments = payments.filter(mine);
-      const myDeposits = bookings
-        .filter((b) => (b.branchId || 'main') === biz.branchId && (b.depositPaid || 0) > 0)
-        .map((b) => ({ amount: b.depositPaid, method: b.depositMethod || 'cash' }));
+      const myDeposits = depositsTaken(bookings.filter((b) => (b.branchId || 'main') === biz.branchId), biz.uid, from);
 
       const expected = expectedCash({
         float: Number(form.float) || 0,

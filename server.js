@@ -914,6 +914,7 @@ app.post('/api/delete-account', verifyAdminRequest, async (req, res) => {
       'expenses', 'products', 'savings', 'loans', 'customers', 'customerLedger',
       'suppliers', 'purchaseOrders', 'budgets', 'auditLogs', 'aiInsights',
       'stock', 'sales', 'returns', 'journalEntries', 'stockMovements', 'efrisQueue', 'subscriptionClaims',
+      'bookings', 'shifts', 'purchases', 'supplierPayments',
     ];
     for (const col of businessCollections) {
       await deleteWhereUid(col, uid);

@@ -6,7 +6,7 @@ import { baseUnit, describeTiers, describeUnits, formatStock } from '../../lib/p
 
 // Built-in columns. `info` = { n: on hand, value: stock value, expiry: next expiry date }.
 const COLS = [
-  { id: 'stock', label: 'In stock', num: true, get: (p, x) => x.n, show: (p, x) => formatStock(p, x.n) },
+  { id: 'stock', label: 'In stock', num: true, get: (p, x) => x.n, show: (p, x) => (p.isService ? 'Service' : p.components?.length ? '—' : formatStock(p, x.n)) },
   { id: 'price', label: 'Price', num: true, get: (p) => p.price, show: (p) => `${ugx(p.price)} / ${baseUnit(p)}` },
   { id: 'cost', label: 'Cost', num: true, get: (p) => p.cost || 0, show: (p) => `${ugx(p.cost)} / ${baseUnit(p)}` },
   { id: 'margin', label: 'Margin', num: true, get: (p) => (p.price > 0 && p.cost > 0 ? ((p.price - p.cost) / p.price) * 100 : -1), show: (p) => (p.price > 0 && p.cost > 0 ? `${(((p.price - p.cost) / p.price) * 100).toFixed(0)}%` : '—') },
@@ -56,7 +56,7 @@ export default function ItemsTable({ rows, info, customKeys, ownerUid, onOpen, o
             {sorted.map((p) => <tr key={p.id} onClick={() => onOpen(p)} className="cursor-pointer border-t hover:bg-orange-50">
               <td className="max-w-[14rem] truncate p-3 font-bold">{p.name}</td>
               {cols.map((c) => <td key={c.id} className={`whitespace-nowrap p-3 ${c.num ? 'text-right' : ''}`}>{c.show(p, info.get(p.id) || { n: 0, value: 0 })}</td>)}
-              {onRestock && <td className="p-3 text-right"><button onClick={(e) => { e.stopPropagation(); onRestock(p); }} className="rounded-xl border-2 border-gray-200 px-3 py-1 text-xs font-black hover:border-orange-400">Restock</button></td>}</tr>)}
+              {onRestock && <td className="p-3 text-right">{!p.isService && !p.components?.length && <button onClick={(e) => { e.stopPropagation(); onRestock(p); }} className="rounded-xl border-2 border-gray-200 px-3 py-1 text-xs font-black hover:border-orange-400">Restock</button>}</td>}</tr>)}
           </tbody>
         </table>
       </div>

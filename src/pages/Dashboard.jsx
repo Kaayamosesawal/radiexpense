@@ -64,16 +64,18 @@ export default function Dashboard() {
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <Card accent label="Sales today" value={ugx(total)} sub={`${sales.items.length} sale${sales.items.length === 1 ? '' : 's'}`} />
         {biz.can('view_reports') && <Card label="Gross profit today" value={ugx(total - cogs)} sub="after cost of goods (incl. VAT)" />}
-        <Card label="Items in catalogue" value={products.items.length} sub={biz.isPro ? 'Unlimited (Pro)' : `of ${biz.limits?.products ?? 100} on Free`} />
+        <Card label={biz.sector === 'service' ? 'Services & supplies' : 'Items in catalogue'} value={products.items.length} sub={biz.isPro ? 'Unlimited (Pro)' : `of ${biz.limits?.products ?? 100} on Free`} />
         <Card label="Low stock" value={low.length} sub="at or below reorder level" />
       </div>
       {!biz.isPro && <Link to="/profile" className="block rounded-3xl bg-radi-orange p-4 text-sm font-black text-white shadow-orange">Go Pro: unlimited items, Excel import and EFRIS. See Silver, Gold and Platinum →</Link>}
+      {biz.sector === 'service' && biz.can('sell') && <Link to="/bookings" className="block rounded-3xl bg-white p-4 text-sm font-black shadow-premium">📅 {biz.type.booking.title} →</Link>}
+      {biz.isPro && biz.can('manage_inventory') && <Link to="/inventory" state={{ tab: 'smart' }} className="block rounded-3xl bg-white p-4 text-sm font-black shadow-premium">💡 Smart insights: what to restock, what is at risk →</Link>}
       <History owner={o} />
       {unfiscal > 0 && <Alert>{unfiscal} sale(s) not yet fiscalised with URA. They retry automatically; see Books for details.</Alert>}
       {low.length > 0 && <div className="rounded-3xl bg-white p-4 shadow-premium"><h2 className="mb-2 font-black">Reorder soon</h2>
         <ul className="divide-y text-sm">{low.slice(0, 8).map((p) => <li key={p.id} className="flex justify-between py-2"><span>{p.name}</span><b>{onHand.get(p.id) || 0} {p.unit}</b></li>)}</ul></div>}
       {expiring.length > 0 && <div className="rounded-3xl bg-white p-4 shadow-premium"><h2 className="mb-2 font-black">Expiring within 30 days</h2>
         <ul className="divide-y text-sm">{expiring.slice(0, 8).map((b, i) => <li key={i} className="flex justify-between py-2"><span>{name(b.productId)} · batch {b.batch || '—'}</span><b>{b.expiry} · {b.qty}</b></li>)}</ul></div>}
-      {!products.items.length && !products.loading && <Link to="/inventory" className="block rounded-3xl border-2 border-dashed border-orange-300 p-6 text-center font-black text-radi-orange">Add your first item →</Link>}
+      {!products.items.length && !products.loading && <Link to="/inventory" className="block rounded-3xl border-2 border-dashed border-orange-300 p-6 text-center font-black text-radi-orange">{biz.sector === 'service' ? 'Add your first service →' : 'Add your first item →'}</Link>}
     </div>);
 }

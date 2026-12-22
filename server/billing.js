@@ -62,6 +62,33 @@ async function fulfil(db, reference) {
   });
 }
 
+/** Opens paid extra branches and records the expense. Safe to repeat. */
+async function fulfilBranches(db, reference) {
+  const orderRef = db.collection('branchOrders').doc(reference);
+  return db.runTransaction(async (tx) => {
+    const [o, p] = await Promise.all([tx.get(orderRef), tx.get(db.collection('payments').doc(reference))]);
+    if (!o.exists || !p.exists) return { state: 'failed' };
+    const order = o.data(), pay = p.data();
+    if (order.fulfilled) return { state: 'active', expiresAt: toDate(order.expiresAt) };
+    const status = String(pay.status || '').toUpperCase();
+    if (status.startsWith('FAILED') || status === 'EXPIRED') return { state: 'failed' };
+    if (status !== 'SUCCESS' || pay.userId !== order.uid || pay.grandTotal !== order.amount) return { state: 'pending' };
+    const userRef = db.collection('users').doc(order.uid);
+    const user = (await tx.get(userRef)).data() || {};
+    const until = user.extraBranches === order.slots ? toDate(user.extraBranchesUntil)?.getTime() || 0 : 0;
+    const expiresAt = addMonths(new Date(Math.max(Date.now(), until)), order.months);
+    const method = METHOD[order.network], now = Date.now();
+    const description = `RadiExpense ${order.slots} extra branch(es), ${order.months} month(s). Ref ${reference}`;
+    const je = L.expenseEntry({ uid: order.uid, branchId: 'main', expId: `sub_${reference}`, amount: order.amount, category: CATEGORY, method, actor: { uid: order.uid } });
+    tx.set(userRef, { extraBranches: order.slots, extraBranchesUntil: expiresAt }, { merge: true });
+    tx.set(db.collection('expenses').doc(`sub_${reference}`), { uid: order.uid, branchId: 'main', date: now, category: CATEGORY,
+      amount: order.amount, vat: 0, method, supplier: 'Slirus Limited', note: description, efrisInvoiceNo: '', journalId: je.id, createdAt: now });
+    tx.set(db.collection('journalEntries').doc(je.id), { ...je, description, createdAt: now });
+    tx.update(orderRef, { fulfilled: true, done: true, expiresAt });
+    return { state: 'active', expiresAt };
+  });
+}
+
 async function sendReceipt({ db, resend, from, adminEmail }, reference) {
   const orderRef = db.collection('subscriptionOrders').doc(reference);
   // Claim the send first, so the sweep and the browser cannot both email it.
@@ -107,6 +134,10 @@ export function registerBillingRoutes(app, deps) {
       const reference = String(req.body?.reference || '');
       if (!/^RADIEXPENSE-\d+-[0-9A-F]+$/.test(reference)) return res.status(400).json({ error: 'Invalid reference.' });
       const order = (await db.collection('subscriptionOrders').doc(reference).get()).data();
+      if (!order) {
+        const extra = (await db.collection('branchOrders').doc(reference).get()).data();
+        if (extra?.uid === user.uid) return res.json({ success: true, ...(await fulfilBranches(db, reference)) });
+      }
       if (!order || order.uid !== user.uid) return res.status(404).json({ error: 'Payment not found.' });
       const out = await fulfil(db, reference);
       if (out.state === 'active') sendReceipt(deps, reference).catch((e) => console.error('[Billing] ❌ receipt:', e.message));
@@ -134,6 +165,11 @@ export function startBillingWorker(deps) {
           if (state === 'active') await sendReceipt(deps, o.reference);
           else if (Date.now() - o.createdAt > 7 * 864e5) await d.ref.update({ done: true });
         } catch (e) { console.error(`[Billing] ⚠️ ${o.reference}:`, e.message); }
+      }
+      const extras = await deps.db.collection('branchOrders').where('done', '==', false).get();
+      for (const d of extras.docs) {
+        const { state } = await fulfilBranches(deps.db, d.id);
+        if (state !== 'active' && Date.now() - d.data().createdAt > 7 * 864e5) await d.ref.update({ done: true });
       }
     } catch (e) { console.error('[Billing] ❌ sweep failed:', e.message); }
     running = false;
