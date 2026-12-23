@@ -9,7 +9,7 @@ const day = (ms) => new Date(ms).toLocaleDateString('en-CA'); // YYYY-MM-DD, loc
 const cell = (v) => `"${String(v).replace(/^([=+\-@])/, "'$1").replace(/"/g, '""')}"`;
 const STATUS = { paid: 'Paid', part: 'Part paid', unpaid: 'Unpaid' };
 
-export default function SalesHistory({ uid, shop, queued, onPay, branchId = null }) {
+export default function SalesHistory({ uid, shop, queued, onPay, branchId = null, names = {}, userName = '' }) {
   const [sales, setSales] = useState([]); const [pays, setPays] = useState([]); const [error, setError] = useState('');
   const [roll, setRoll] = useState(getWidth);
   const [from, setFrom] = useState(day(Date.now())); const [to, setTo] = useState(day(Date.now()));
@@ -27,8 +27,8 @@ export default function SalesHistory({ uid, shop, queued, onPay, branchId = null
   const paidIds = new Set(pays.map((p) => p.id));
   const bySale = new Map();
   [...pays, ...queued.filter((p) => p.type === 'payment' && !paidIds.has(p.paymentId))
-    .map((p) => ({ id: p.paymentId, saleId: p.saleId, amount: p.amount, method: p.method, received: p.received, paidAt: p.paidAt }))]
-    .forEach((p) => bySale.set(p.saleId, [...(bySale.get(p.saleId) || []), p]));
+    .map((p) => ({ id: p.paymentId, cashierName: p.cashierName, saleId: p.saleId, amount: p.amount, method: p.method, received: p.received, paidAt: p.paidAt }))]
+    .forEach((p) => bySale.set(p.saleId, [...(bySale.get(p.saleId) || []), { ...p, cashierName: p.cashierName || names[p.cashierUid] }]));
 
   const done = new Set(sales.map((s) => s.id));
   const today = day(Date.now());
@@ -36,7 +36,7 @@ export default function SalesHistory({ uid, shop, queued, onPay, branchId = null
     ...sales.map((s) => ({ id: s.id, sale: s })),
     ...queued.filter((s) => !s.type && s.receipt && !done.has(s.saleId)).map((s) => ({ id: s.saleId, sale: { ...s, lines: s.receipt }, waiting: true })),
   ].filter(({ sale }) => !branchId || (sale.branchId || 'main') === branchId)
-    .map(({ id, sale, waiting }) => ({ ...toReceipt(id, sale, bySale.get(id) || []), waiting }))
+    .map(({ id, sale, waiting }) => ({ ...toReceipt(id, { ...sale, cashierName: sale.cashierName || names[sale.cashierUid] }, bySale.get(id) || []), waiting }))
     // "Owing" ignores the date range: an unpaid invoice matters however old it is
     .filter((r) => show === 'owing' ? r.balance > 0 : day(r.date) >= from && day(r.date) <= to && (show !== 'paid' || r.balance === 0))
     .sort((a, b) => b.date - a.date);
@@ -76,7 +76,7 @@ export default function SalesHistory({ uid, shop, queued, onPay, branchId = null
     const p = { paymentId: crypto.randomUUID(), saleId: r.id, method: payMethod, amount: n, received: n, paidAt: Date.now() };
     onPay(p); setPayFor(null);
     // the receipt is made now, from this payment (works offline)
-    printReceipt(r, shop, { amount: n, method: METHODS[payMethod], received: n, date: p.paidAt, balanceAfter: r.balance - n });
+    printReceipt(r, shop, { amount: n, method: METHODS[payMethod], received: n, date: p.paidAt, balanceAfter: r.balance - n, servedBy: userName });
   };
   const btn = 'rounded border px-2 py-1';
 

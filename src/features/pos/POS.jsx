@@ -8,6 +8,7 @@ import CameraScanner from '../../components/CameraScanner.jsx';
 import CustomerPicker from './CustomerPicker.jsx';
 import Calculator from './Calculator.jsx';
 import useHardwareScanner from './useHardwareScanner.js';
+import useStaffNames from '../../hooks/useStaffNames.js';
 import SalesHistory from './SalesHistory.jsx';
 import GuestSplit from './GuestSplit.jsx';
 import { guestTotals } from './guestSplit.js';
@@ -39,6 +40,7 @@ const matches = (p, s) => {
 };
 
 export default function POS({ biz, branchId = biz.branchId || 'main' }) {
+  const names = useStaffNames(biz);
   const [products, setProducts] = useState([]); const [q, setQ] = useState('');
   const [cart, setCart] = useState([]); const [method, setMethod] = useState('cash');
   const [pending, setPending] = useState(loadQ().length); const [msg, setMsg] = useState(''); const [failed, setFailed] = useState('');
@@ -245,14 +247,14 @@ export default function POS({ biz, branchId = biz.branchId || 'main' }) {
   const onEnter = (e) => { if (e.key !== 'Enter' || !q.trim()) return; const exact = products.find((p) => p.barcode === q.trim() || p.sku === q.trim()); if (exact) add(exact); else if (hits[0]) add(hits[0]); };
 
   // A payment against an existing invoice (called from Sales history)
-  const queuePayment = (p) => { saveQ([...loadQ(), { type: 'payment', ...p }]); setPending(loadQ().length); setFailed(''); flush(); };
+  const queuePayment = (p) => { saveQ([...loadQ(), { type: 'payment', cashierName: biz.userName || '', ...p }]); setPending(loadQ().length); setFailed(''); flush(); };
 
   async function checkout() {
     if (!cart.length || !enough || blocked || stale || unsafe) return;
     const soldAt = Date.now();
     if (blocked) return;
     // qty is always in the item's base unit (that is what stock is kept in); unit/unitQty keep what was actually sold ("2 sack")
-    const sale = { saleId: crypto.randomUUID(), branchId, soldAt, total, ...(booking && { bookingId: booking.id }),
+    const sale = { saleId: crypto.randomUUID(), branchId, soldAt, total, cashierName: biz.userName || '', ...(booking && { bookingId: booking.id }),
       subtotal: priced.subtotal, discount: discountTotal, ...(discountTotal > 0 && { discountReason: reason }),
       lines: priced.rows.map((r) => ({ productId: r.l.id, qty: r.pr.baseQty, unit: r.pr.unit, unitQty: r.l.qty, factor: r.pr.factor, unitPrice: r.pr.unitPrice, discount: r.discount, gross: r.gross })),
       // nothing paid today = no tender; a part payment is one tender for the amount paid
@@ -298,7 +300,7 @@ export default function POS({ biz, branchId = biz.branchId || 'main' }) {
           <button type="button" onClick={() => setCalc(!calc)} className={chip}>Calculator</button>
           {cart.length > 0 && <>
             <button type="button" onClick={hold} className={chip}>Hold cart</button>
-            <button type="button" onClick={() => { printQuote(priced.rows, total, shop, customer); hold(); }} className={chip}>Quotation</button></>}
+            <button type="button" onClick={() => { printQuote(priced.rows, total, shop, customer, biz.userName); hold(); }} className={chip}>Quotation</button></>}
           {!cart.length && held.map((h) => (
             <button key={h.id} type="button" onClick={() => recall(h)} className={chip}>Recall {h.customer?.name || new Date(h.at).toLocaleTimeString()} ({h.cart.length})</button>))}
         </div>
@@ -333,7 +335,7 @@ export default function POS({ biz, branchId = biz.branchId || 'main' }) {
             <p className="text-xs opacity-70">Often bought together</p>
             <div className="flex flex-wrap gap-2">{suggestions.map((p) => <button key={p.id} type="button" onClick={() => add(p)} className={chip}>+ {p.name}</button>)}</div>
           </div>)}
-        {expired.map(({ l, n }) => <p key={l.key} className="mb-1 text-xs font-bold text-red-400">{l.name}: {n} {baseUnit(l)} in stock has expired. {biz.type?.regulated ? 'Write it off under Stock life-cycle before selling.' : 'Check the batch you hand over.'}</p>)}
+        {expired.map(({ l, n }) => <p key={l.key} className="mb-1 text-xs font-bold text-red-400">{l.name}: {n} {baseUnit(l)} in stock has expired. {biz.type?.regulated ? 'Write it off under Stock → Lifecycle before selling.' : 'Check the batch you hand over.'}</p>)}
         {rx.length > 0 && (
           <label className="mb-3 flex items-start gap-2 rounded-xl border border-amber-300 p-2 text-xs font-bold text-amber-300">
             <input type="checkbox" checked={rxSeen} onChange={(e) => setRxSeen(e.target.checked)} />
@@ -428,6 +430,6 @@ export default function POS({ biz, branchId = biz.branchId || 'main' }) {
         {msg && <p className="mt-2 text-center text-sm font-bold text-radi-orange">{msg}</p>}
       </aside>
     </div>
-    <SalesHistory branchId={biz.role === 'owner' ? null : branchId} uid={biz.ownerUid} shop={shop} queued={loadQ()} onPay={queuePayment} />
+    <SalesHistory names={names} userName={biz.userName} branchId={biz.role === 'owner' ? null : branchId} uid={biz.ownerUid} shop={shop} queued={loadQ()} onPay={queuePayment} />
     </>);
 }

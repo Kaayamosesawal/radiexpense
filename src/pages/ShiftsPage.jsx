@@ -6,6 +6,7 @@ import { listTeam } from '../firebase/teamApi.js';
 import { inputCls } from '../components/ui.jsx';
 import { buildHandoverRecord, depositsTaken, earnings, expectedCash } from '../features/shifts/shiftLogic.js';
 import { canInBranch } from '../lib/branchPermissions.js';
+import useStaffNames from '../hooks/useStaffNames.js';
 
 const toMs = (v) =>
   typeof v === 'number' ? v : v?.toMillis ? v.toMillis() : v?.toDate ? v.toDate().getTime() : Date.parse(v || 0) || 0;
@@ -45,6 +46,8 @@ function Handover({ biz }) {
   const [form, setForm] = useState({ float: '', counted: '', paidOut: '', tips: '', to: '', note: '' });
   const [msg, setMsg] = useState('');
   const [busy, setBusy] = useState(false);
+  const [closed, setClosed] = useState(null);
+  const names = useStaffNames(biz);
 
   const field = (k, label, text) => (
     <label className="text-sm font-bold">
@@ -52,6 +55,7 @@ function Handover({ biz }) {
       <input
         inputMode={text ? 'text' : 'numeric'}
         value={form[k]}
+        list={k === 'to' ? 'staff-names' : undefined}
         className={inputCls}
         onChange={(e) =>
           setForm({ ...form, [k]: text ? e.target.value : e.target.value.replace(/\D/g, '') })
@@ -68,6 +72,7 @@ function Handover({ biz }) {
     }
     setBusy(true);
     setMsg('');
+    setClosed(null);
     try {
       const mine = (x) => (x.cashierUid || x.staffUid) === biz.uid && (x.branchId || 'main') === biz.branchId;
       const prev = (
@@ -115,9 +120,7 @@ function Handover({ biz }) {
       });
 
       await addDoc(collection(db, 'shifts'), record);
-      setMsg(
-        `Shift closed. Expected ${money(expected)}, counted ${money(record.counted)}, variance ${money(record.variance)}.`
-      );
+      setClosed(record);
       setForm({ float: '', counted: '', paidOut: '', tips: '', to: '', note: '' });
     } catch (e) {
       setMsg(`Could not close shift: ${e.message}`);
@@ -137,17 +140,37 @@ function Handover({ biz }) {
         {field('to', 'Handed over to', true)}
         {field('note', 'Handover note', true)}
       </div>
+      <datalist id="staff-names">
+        {Object.entries(names).filter(([id]) => id !== biz.uid).map(([id, n]) => <option key={id} value={n} />)}
+      </datalist>
       <button type="button" disabled={busy} onClick={close} className="rounded-xl bg-radi-orange px-4 py-2 text-sm font-bold text-white">
         {busy ? 'Closing…' : 'Close shift'}
       </button>
-      {msg && <p className="text-sm font-bold text-gray-800">{msg}</p>}
+      {msg && <p role="alert" className="text-sm font-bold text-red-700">{msg}</p>}
+      {closed && (
+        <div role="status" className="space-y-2 rounded-xl bg-orange-50 p-3">
+          <p className="font-black">Shift closed{closed.handedTo && `, handed to ${closed.handedTo}`}</p>
+          <dl className="grid grid-cols-3 gap-2 text-sm">
+            {[['Expected cash', money(closed.expectedCash)], ['Counted cash', money(closed.counted)]].map(([l, v]) => (
+              <div key={l}><dt className="text-xs text-gray-500">{l}</dt><dd className="font-bold">{v}</dd></div>
+            ))}
+            <div><dt className="text-xs text-gray-500">Difference</dt><dd><Difference value={closed.variance} /></dd></div>
+          </dl>
+        </div>
+      )}
     </section>
   );
 }
 
+function Difference({ value }) {
+  if (!value) return <b className="text-green-700">Balanced</b>;
+  return <b className={value < 0 ? 'text-red-600' : 'text-amber-700'}>{value < 0 ? 'Short' : 'Over'} {money(Math.abs(value))}</b>;
+}
+
 function Earnings({ biz }) {
   const [rows, setRows] = useState([]);
-  const [rates, setRates] = useState({});
+  const [saleNames, setSaleNames] = useState({});
+  const names = useStaffNames(biz);
 
   useEffect(() => {
     let active = true;
@@ -163,7 +186,7 @@ function Earnings({ biz }) {
       for (const m of team || []) {
         if (m.uid) rateMap[m.uid] = m.commissionRate || 0;
       }
-      setRates(rateMap);
+      setSaleNames(Object.fromEntries(sales.filter((s) => s.cashierName).map((s) => [s.cashierUid, s.cashierName])));
       const filteredSales =
         biz.role === 'branch_manager'
           ? sales.filter((s) => (s.branchId || 'main') === biz.branchId)
@@ -179,23 +202,36 @@ function Earnings({ biz }) {
     };
   }, [biz.ownerUid, biz.branchId, biz.role]);
 
+  const nameOf = (id, i) => names[id] || saleNames[id] || (id === 'unassigned' ? 'Not recorded' : `Former staff ${i + 1}`);
+
   return (
     <section className="space-y-2 rounded-2xl border border-orange-100 bg-white p-4">
-      <h2 className="font-bold">Commissions, Tips & Variances</h2>
-      <div className="space-y-2 text-sm">
-        {rows.map((r) => (
-          <div key={r.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-orange-50/50 px-3 py-2">
-            <b>{r.id}</b>
-            <span>Sales: {money(r.sales)}</span>
-            <span>Rate: {rates[r.id] || 0}%</span>
-            <span>Commission: {money(r.commission)}</span>
-            <span>Tips: {money(r.tips)}</span>
-            <span>Variance: {money(r.variances)}</span>
-            <b>Payout: {money(r.totalPayout)}</b>
-          </div>
-        ))}
-        {rows.length === 0 && <p className="text-xs text-gray-500">No shift earnings recorded yet today.</p>}
-      </div>
+      <h2 className="font-bold">Today’s staff summary</h2>
+      {rows.length === 0 ? <p className="text-xs text-gray-500">No sales or closed shifts yet today.</p> : (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[36rem] text-left text-sm">
+            <thead className="text-xs text-gray-500">
+              <tr>
+                <th className="py-2 pr-3">Staff</th>
+                {['Sales', 'Commission', 'Tips', 'Payout', 'Cash difference'].map((h) => <th key={h} className="pl-3 text-right">{h}</th>)}
+              </tr>
+            </thead>
+            <tbody className="divide-y">
+              {rows.map((r, i) => (
+                <tr key={r.id}>
+                  <th scope="row" className="py-2 pr-3 font-bold">{nameOf(r.id, i)}</th>
+                  <td className="pl-3 text-right">{money(r.sales)}</td>
+                  <td className="pl-3 text-right">{money(r.commission)} <span className="text-xs text-gray-500">({r.rate}%)</span></td>
+                  <td className="pl-3 text-right">{money(r.tips)}</td>
+                  <td className="pl-3 text-right font-bold">{money(r.totalPayout)}</td>
+                  <td className="pl-3 text-right"><Difference value={r.variances} /></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <p className="text-xs text-gray-500">Payout is commission plus tips.</p>
     </section>
   );
 }

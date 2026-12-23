@@ -1,7 +1,7 @@
 import { collection, getDocs, limit, orderBy, query, where } from 'firebase/firestore';
 import { db } from './config.js';
 import { api } from '../lib/business.js';
-import { SOURCES, toActivity } from '../lib/activity.js';
+import { SOURCES, linkActors, toActivity } from '../lib/activity.js';
 
 // Team accounts are created, changed and deleted by server.js (Admin SDK): it generates the password and emails it.
 // The browser only reads the list directly from Firestore.
@@ -28,11 +28,19 @@ export async function listAuditLogs(ownerUid, max = 150) {
 // Each collection is read on its own, so one missing index only hides that part (reported in `failed`).
 // Rules already allow the owner to read all of these (see firestore.rules). Indexes: firestore.indexes.json.
 export async function listActivity(ownerUid, perSource = 60) {
-  const results = await Promise.allSettled(SOURCES.map(async (src) => {
-    const snap = await getDocs(query(collection(db, src.name), where('uid', '==', ownerUid), orderBy('createdAt', 'desc'), limit(perSource)));
-    return snap.docs.map((d) => toActivity(src, d.id, d.data()));
-  }));
-  const items = results.flatMap((r) => (r.status === 'fulfilled' ? r.value : []));
+  const rowsOf = (snap) => snap.docs.map((d) => ({ ...d.data(), id: d.id }));
+  const owned = (name) => getDocs(query(collection(db, name), where('uid', '==', ownerUid))).then(rowsOf);
+  const [results, extra] = await Promise.all([
+    Promise.allSettled(SOURCES.map((src) => getDocs(query(collection(db, src.name), where('uid', '==', ownerUid), orderBy('createdAt', 'desc'),
+      limit(['journalEntries', 'auditLogs'].includes(src.name) ? 300 : perSource))).then(rowsOf))),   // more of these: they also name the person for other records
+    Promise.allSettled([owned('products'), owned('stockTransfers')]),
+  ]);
+  const data = Object.fromEntries(SOURCES.map((s, i) => [s.name, results[i].value || []]));
+  const [products, stockTransfers] = extra.map((r) => r.value || []);
+  const productName = new Map(products.map((p) => [p.id, p.name]));
+  const link = linkActors({ ...data, stockTransfers });
+  const items = SOURCES.flatMap((src) => data[src.name].slice(0, perSource)
+    .map((d) => toActivity(src, d.id, link(src.name, { ...d, productName: d.productName || productName.get(d.productId) }))));
   const failed = SOURCES.filter((_, i) => results[i].status === 'rejected').map((s) => s.name);
   items.sort((a, b) => (b.time?.getTime() || 0) - (a.time?.getTime() || 0));
   return { items: items.slice(0, 200), failed };

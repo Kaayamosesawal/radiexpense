@@ -125,7 +125,7 @@ export async function importProducts(biz, { rows, mapping, branchId = biz.branch
         stockBy.set(id, { ...cur, qty: newQty, avgCost, batches });
         openingValue += L.r0(qty * unitCost);
         batch.set(ref('stock', sid(branchId, id)), { uid, branchId, productId: id, qty: newQty, avgCost, batches, updatedAt: Date.now() }, { merge: true });
-        batch.set(ref('stockMovements'), { uid, branchId, productId: id, type: 'RECEIPT', qty, value: L.r0(qty * (r.cost || 0)), refId: 'excel-import', createdAt: Date.now() });
+        batch.set(ref('stockMovements'), { uid, branchId, productId: id, type: 'RECEIPT', qty, value: L.r0(qty * (r.cost || 0)), refId: 'excel-import', by: biz.uid, createdAt: Date.now() });
       }
     }
     if (openingValue > 0) {   // journalled in the same batch, so books and stock can't drift apart
@@ -142,7 +142,7 @@ export async function importProducts(biz, { rows, mapping, branchId = biz.branch
  * `tenders` is money actually received. A part-paid or unpaid sale is a CREDIT sale: it needs `credit: true`, a `customer`
  * and a `dueDate`, and the unpaid rest is booked to receivables here (the client never sends a 'credit' tender).
  */
-export async function recordSale(biz, { bookingId = null, saleId, branchId = biz.branchId || 'main', lines, tenders, soldAt, credit = false, customer = null, dueDate = null, discountReason = '' }) {
+export async function recordSale(biz, { bookingId = null, saleId, branchId = biz.branchId || 'main', lines, tenders, soldAt, credit = false, customer = null, dueDate = null, discountReason = '', cashierName = biz.userName || '' }) {
   need(biz, 'sell');
   if (!saleId || !lines?.length || !tenders) throw err(400, 'saleId, lines and tenders are required');
   if (tenders.some((t) => t.method === 'credit' || !(t.amount >= 0))) throw err(400, 'Invalid payment');
@@ -215,7 +215,7 @@ export async function recordSale(biz, { bookingId = null, saleId, branchId = biz
     const je = L.saleEntry({ uid, branchId, saleId, tenders: owed > 0 ? [...tenders, { method: 'credit', amount: owed }] : tenders, net, vat, cogs, actor: { uid: biz.uid } });
     const now = Date.now();
     const discountTotal = subtotal - total;
-    const sale = { uid, branchId, ...(bookingId && { bookingId }), cashierUid: biz.uid, lines: saleLines, net, vat, total, cogs, tenders,
+    const sale = { uid, branchId, ...(bookingId && { bookingId }), cashierUid: biz.uid, cashierName, lines: saleLines, net, vat, total, cogs, tenders,
       ...(discountTotal > 0 && { subtotal, discount: discountTotal, discountReason: String(discountReason || '').slice(0, 60) }),
       journalId: je.id, fiscalStatus: efrisOn(biz) ? 'PENDING' : 'NOT_ENABLED', createdAt: now, soldAt: Math.min(Number(soldAt) || now, now),
       paid: paidNow, balance: owed, status: owed === 0 ? 'PAID' : paidNow > 0 ? 'PARTIAL' : 'UNPAID',
@@ -242,7 +242,7 @@ export async function recordSale(biz, { bookingId = null, saleId, branchId = biz
  * A customer pays all or part of a credit sale. paymentId is the idempotency key (the offline queue retries safely).
  * Dr cash/MoMo, Cr receivables. No EFRIS job: the invoice was reported when the sale was recorded.
  */
-export async function recordPayment(biz, { paymentId, saleId, amount, method = 'cash', received, paidAt }) {
+export async function recordPayment(biz, { paymentId, saleId, amount, method = 'cash', received, paidAt, cashierName = biz.userName || '' }) {
   need(biz, 'sell');
   amount = L.r0(Number(amount));
   if (!paymentId || !saleId) throw err(400, 'paymentId and saleId are required');
@@ -261,7 +261,7 @@ export async function recordPayment(biz, { paymentId, saleId, amount, method = '
     const je = L.customerPaymentEntry({ uid, branchId: s.branchId, payId: paymentId, amount, method, actor: { uid: biz.uid } });
     tx.update(saleRef, { paid, balance, status: balance === 0 ? 'PAID' : 'PARTIAL', updatedAt: now });
     tx.set(payRef, { uid, branchId: s.branchId, saleId, customerId: s.customer?.id || null, amount, method, received: Number(received) || amount,
-      paidAt: Math.min(Number(paidAt) || now, now), journalId: je.id, cashierUid: biz.uid, createdAt: now });
+      paidAt: Math.min(Number(paidAt) || now, now), journalId: je.id, cashierUid: biz.uid, cashierName, createdAt: now });
     tx.set(ref('journalEntries', je.id), { ...je, createdAt: now });
     return { duplicate: false, balance };
   });

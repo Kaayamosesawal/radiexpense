@@ -96,9 +96,9 @@ export default function InventoryPage() {
           <button className={btn.outline} disabled={!stocked.length} onClick={() => setRestock({})}>Restock</button>
           <button className={btn.outline} onClick={() => setShowImport(!showImport)}>Import Excel{!biz.isPro && ' 🔒'}</button>{service && <button className={btn.primary} onClick={() => add(true)}>+ Add service</button>}<button className={service ? btn.outline : btn.primary} onClick={() => add(false)}>+ Add {service ? 'supply / product' : 'item'}</button></div>
       </div>
-      <div className="flex gap-1 overflow-x-auto rounded-2xl bg-gray-100 p-1 text-sm font-black">
-        {[['items', 'Items'], ['smart', `Smart insights${biz.isPro ? '' : ' 🔒'}`], ['best', `${service ? 'Top services' : 'Best sellers'}${biz.isPro ? '' : ' 🔒'}`], ['life', `Stock life-cycle${biz.isPro ? '' : ' 🔒'}`], ['count', `Count & write-off${biz.isPro ? '' : ' 🔒'}`], ['owed', 'Payables']].map(([k, l]) => (
-          <button key={k} onClick={() => setTab(k)} className={`flex-1 rounded-xl py-2 ${tab === k ? 'bg-white shadow' : 'text-gray-500'}`}>{l}
+      <div className="flex gap-1 overflow-x-auto rounded-2xl bg-gray-100 p-1 text-xs font-black sm:text-sm">
+        {[['items', 'Items'], ['smart', `Insights${biz.isPro ? '' : ' 🔒'}`], ['best', `${service ? 'Popular' : 'Sellers'}${biz.isPro ? '' : ' 🔒'}`], ['life', `Lifecycle${biz.isPro ? '' : ' 🔒'}`], ['count', `Count${biz.isPro ? '' : ' 🔒'}`], ['owed', 'Payables']].map(([k, l]) => (
+          <button key={k} onClick={() => setTab(k)} className={`flex-auto shrink-0 whitespace-nowrap rounded-xl px-3 py-2 ${tab === k ? 'bg-white shadow' : 'text-gray-500'}`}>{l}
             {k === 'life' && biz.isPro && counts.out + counts.low + counts.expired + counts.soon > 0 && <span className="ml-1 rounded-full bg-radi-orange px-1.5 text-xs text-white">{counts.out + counts.low + counts.expired + counts.soon}</span>}</button>))}
       </div>
       <Alert kind={note.kind}>{note.text}</Alert><Alert>{biz.error || products.error}</Alert>

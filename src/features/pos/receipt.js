@@ -28,13 +28,13 @@ export function toReceipt(id, sale, later = []) {
   // Every payment in order, each with what was still owing right after it
   let owing = total - credited;
   const payments = [
-    ...tenders.filter((x) => x.amount > 0).map((x, i) => ({ id: `sale${i}`, amount: x.amount, method: x.method, received: x.received ?? x.amount, date })),
+    ...tenders.filter((x) => x.amount > 0).map((x, i) => ({ id: `sale${i}`, amount: x.amount, method: x.method, received: x.received ?? x.amount, date, servedBy: sale.cashierName || '' })),
     ...[...later].sort((a, b) => a.paidAt - b.paidAt)
-      .map((p) => ({ id: p.id, amount: p.amount, method: p.method, received: p.received ?? p.amount, date: p.paidAt })),
+      .map((p) => ({ id: p.id, amount: p.amount, method: p.method, received: p.received ?? p.amount, date: p.paidAt, servedBy: p.cashierName || '' })),
   ].map((p) => { owing -= p.amount; return { ...p, method: METHODS[p.method] || p.method, balanceAfter: owing }; });
 
   return {
-    id, total, lines: sale.lines, discount, discountReason: sale.discountReason || '',
+    id, servedBy: sale.cashierName || '', total, lines: sale.lines, discount, discountReason: sale.discountReason || '',
     vat: sale.vat ?? sale.lines.reduce((s, l) => s + splitVat(l.gross, l.taxCategory).vat, 0),
     date, method: label,
     received: given, change: Math.max(0, given - paidNow),
@@ -162,10 +162,13 @@ function addFiscal(add, r, rule) {
 }
 
 // A price offer: nothing is sold or recorded
-export function printQuote(rows, total, shop, customer) {
+const addServer = (add, name) => { if (name) add(`Served by: ${name}`); };
+
+export function printQuote(rows, total, shop, customer, servedBy) {
   sheet(shop, (add, rule, centre) => {
     add('QUOTATION (not a receipt)', '', centre);
     add(new Date().toLocaleString());
+    addServer(add, servedBy);
     if (customer) add('Customer', customer.name);
     add('', '', rule);
     rows.forEach((r) => add(`${r.l.name} (${r.l.qty} ${r.pr.unit})`, money(r.gross)));
@@ -180,6 +183,7 @@ export function printReceipt(r, shop, payment) {
       add('PAYMENT RECEIPT', '', centre);
       add(new Date(payment.date).toLocaleString());
       add(`Invoice No. ${num(r)}`);
+      addServer(add, payment.servedBy);
       if (r.customer) add('Customer', r.customer.name);
       add('', '', rule);
       add('Invoice total', money(r.total));
@@ -192,6 +196,7 @@ export function printReceipt(r, shop, payment) {
     }
     add(new Date(r.date).toLocaleString());
     add(`No. ${num(r)}`);
+    addServer(add, r.servedBy);
     add('', '', rule);
     addLines(add, r);
     add('TOTAL', money(r.total), `${rule};font-weight:bold`);
@@ -210,6 +215,7 @@ export function printInvoice(r, shop) {
     add('INVOICE', '', centre);
     add(new Date(r.date).toLocaleString());
     add(`Invoice No. ${num(r)}`);
+    addServer(add, r.servedBy);
     if (r.customer) { add('Customer', r.customer.name); if (r.customer.phone) add('Phone', r.customer.phone); }
     if (r.dueDate) add('Due date', r.dueDate);
     add('', '', rule);
@@ -230,7 +236,7 @@ export function downloadInvoicePdf(r, shop) {
   const who = r.customer ? `Customer: ${r.customer.name}${r.customer.phone ? ` (${r.customer.phone})` : ''}` : '';
   return printPdf({
     title: `Invoice ${num(r)}`,
-    subtitle: [shop, new Date(r.date).toLocaleDateString('en-UG', { dateStyle: 'long' }), who, r.dueDate && `Due ${r.dueDate}`, 'amounts in UGX']
+    subtitle: [shop, new Date(r.date).toLocaleDateString('en-UG', { dateStyle: 'long' }), who, r.servedBy && `Served by: ${r.servedBy}`, r.dueDate && `Due ${r.dueDate}`, 'amounts in UGX']
       .filter(Boolean).join(' | '),
     headers: ['Item', 'Qty', 'Unit price', 'Amount'],
     rows: [
@@ -254,6 +260,7 @@ export function whatsappLink(r, shop) {
   const phone = String(r.customer?.phone || '').replace(/\D/g, '').replace(/^0/, '256');
   const text = [
     `${shop}, ${r.credit ? 'invoice' : 'receipt'} ${num(r)}`,
+    r.servedBy && `Served by: ${r.servedBy}`,
     ...r.lines.map((l) => `${describeQty(l)} x ${l.name}: ${money(l.gross)}`),
     r.discount > 0 && `Discount: ${money(r.discount)}`,
     `Total: ${money(r.total)}`,

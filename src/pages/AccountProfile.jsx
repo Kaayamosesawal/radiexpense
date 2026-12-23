@@ -218,7 +218,7 @@ function AuditCard({ ownerUid, businessName }) {
   }, [ownerUid]);
   useEffect(() => { load(); }, [load]);
 
-  const name = (l) => l.actorName || (l.actor === ownerUid ? 'You (owner)' : team.find((m) => m.uid === l.actor)?.fullName) || (l.actor ? `Removed user ${String(l.actor).slice(0, 6)}` : 'Not recorded');
+  const name = (l) => l.actorName || (l.actor === ownerUid ? 'You (owner)' : team.find((m) => m.uid === l.actor)?.fullName) || (l.actor ? 'Removed team member' : 'Not recorded');
   const shown = (logs || []).filter((l) => (!who || l.actor === who) && (group === 'all' || l.group === group));
   const rows = shown.map((l) => [when(l.time), name(l), l.action, l.details]);
 
