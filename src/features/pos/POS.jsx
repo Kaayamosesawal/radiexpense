@@ -39,6 +39,9 @@ const matches = (p, s) => {
   return s.length > 2 && i === s.length;
 };
 
+// Service businesses often fill in "Menu Category" instead of "Category": both make a menu tab.
+const menuGroup = (p) => String(p.category || p.custom?.menuCategory || '').trim();
+
 export default function POS({ biz, branchId = biz.branchId || 'main' }) {
   const names = useStaffNames(biz);
   const [products, setProducts] = useState([]); const [q, setQ] = useState('');
@@ -66,7 +69,7 @@ export default function POS({ biz, branchId = biz.branchId || 'main' }) {
 
   // Favourites and held carts stay on this device
   const FKEY = `radi.favs.${biz.ownerUid}`, HKEY = `radi.heldCarts.${biz.ownerUid}.${branchId}`;
-  const [favs, setFavs] = useState(() => load(FKEY)); const [held, setHeld] = useState(() => load(HKEY)); const [tab, setTab] = useState('★');
+  const [favs, setFavs] = useState(() => load(FKEY)); const [held, setHeld] = useState(() => load(HKEY)); const [tab, setTab] = useState(() => (load(FKEY).length ? '★' : 'All'));   // never open on an empty menu
   const [split, setSplit] = useState(null); const [calc, setCalc] = useState(false);
   const [guests, setGuests] = useState(null);
   useEffect(() => { if (!cart.length) setGuests(null); }, [cart.length]);
@@ -133,9 +136,9 @@ export default function POS({ biz, branchId = biz.branchId || 'main' }) {
   const hits = useMemo(() => {
     const s = q.trim().toLowerCase();
     if (s) return products.filter((p) => matches(p, s)).slice(0, 8);
-    return products.filter((p) => (tab === '★' ? favs.includes(p.id) : p.category === tab));
+    return products.filter((p) => (tab === 'All' || (tab === '★' ? favs.includes(p.id) : menuGroup(p) === tab)));
   }, [q, products, tab, favs]);
-  const categories = useMemo(() => [...new Set(products.map((p) => p.category).filter(Boolean))].sort(), [products]);
+  const categories = useMemo(() => [...new Set(products.map(menuGroup).filter((c) => c && c !== 'All'))].sort(), [products]);
   // Price every cart line: unit price (retail or wholesale tier) x qty, less the line discount, then a share of the bill discount.
   // Each line's `gross` is what the customer really pays for it, so VAT on the receipt is worked out on the discounted amount.
   const priced = useMemo(() => {
@@ -284,7 +287,7 @@ export default function POS({ biz, branchId = biz.branchId || 'main' }) {
         <button type="button" onClick={() => { setScanning(!scanning); setScanNote(''); }} className="mt-2 w-full rounded-2xl border-2 border-orange-200 p-3 font-bold">{scanning ? 'Close scanner' : 'Scan'}</button>
         {scanning && <CameraScanner onScan={onCode} />}
         {scanNote && <p className="mt-2 text-sm font-bold">{scanNote}</p>}
-        {!q && <div className="mt-2 flex flex-wrap gap-2">{['★', ...categories].map((c) => (
+        {!q && <div className="mt-2 flex flex-wrap gap-2">{['All', '★', ...categories].map((c) => (
           <button key={c} type="button" aria-pressed={tab === c} onClick={() => setTab(c)} className={`rounded-xl border-2 border-orange-200 px-3 py-2 text-sm font-bold ${tab === c ? 'bg-orange-100' : ''}`}>{c === '★' ? '★ Favourites' : c}</button>))}</div>}
         <ul className="mt-3 divide-y">{hits.map((p) => (
           <li key={p.id}>
