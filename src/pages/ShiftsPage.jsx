@@ -202,7 +202,7 @@ function Earnings({ biz }) {
     };
   }, [biz.ownerUid, biz.branchId, biz.role]);
 
-  const nameOf = (id, i) => names[id] || saleNames[id] || (id === 'unassigned' ? 'Not recorded' : `Former staff ${i + 1}`);
+  const nameOf = (id, i) => names[id] || saleNames[id] || (id === 'unassigned' ? 'Not recorded' : `Staff member ${i + 1}`);
 
   return (
     <section className="space-y-2 rounded-2xl border border-orange-100 bg-white p-4">

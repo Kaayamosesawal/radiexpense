@@ -6,3 +6,6 @@ assert.equal(je.totalDebit, je.totalCredit); assert.equal(je.totalDebit, 11800 +
 assert.throws(() => L.assertBalanced([{ debit: 10, credit: 0 }, { debit: 0, credit: 9 }]));
 for (const e of [L.returnEntry({uid:'u',branchId:'m',returnId:'R',refundMethod:'cash',net:100,vat:18,cogs:60,restock:false}), L.receiptEntry({uid:'u',branchId:'m',grnId:'G',total:500}), L.adjustmentEntry({uid:'u',branchId:'m',adjId:'A',value:-300}), L.shiftVarianceEntry({uid:'u',branchId:'m',shiftId:'Z',variance:-2000})]) assert.equal(e.totalDebit, e.totalCredit);
 console.log('ledger tests passed');
+const dn = L.debitNoteEntry({ uid: 'u', branchId: 'main', noteId: 'D1', amount: 1180, net: 1000, vat: 180 });
+assert.equal(dn.totalDebit, 1180); assert.equal(dn.totalCredit, 1180);
+console.log('debit note test passed');

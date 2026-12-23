@@ -59,7 +59,7 @@ export function trialBalance(entries) {
   return { rows, debit: rows.reduce((s, r) => s + r.debit, 0), credit: rows.reduce((s, r) => s + r.credit, 0) };
 }
 
-const FLOW_LABEL = { SALE: 'Sales receipts', RETURN: 'Customer refunds', EXPENSE: 'Expenses paid', SUPPLIER_PAYMENT: 'Suppliers paid', LOAN_DRAW: 'Loans received', LOAN_PAYMENT: 'Loan repayments', SAVINGS_DEPOSIT: 'Moved to savings', SAVINGS_WITHDRAW: 'Withdrawn from savings', SHIFT_VARIANCE: 'Till over/short', MANUAL: 'Manual adjustments', RECEIPT: 'Stock bought', CUSTOMER_PAYMENT: 'Customer payments' };
+const FLOW_LABEL = { SALE: 'Sales receipts', RETURN: 'Customer refunds', EXPENSE: 'Expenses paid', SUPPLIER_PAYMENT: 'Suppliers paid', LOAN_DRAW: 'Loans received', LOAN_PAYMENT: 'Loan repayments', SAVINGS_DEPOSIT: 'Moved to savings', SAVINGS_WITHDRAW: 'Withdrawn from savings', SHIFT_VARIANCE: 'Till over/short', MANUAL: 'Manual adjustments', RECEIPT: 'Stock bought', CUSTOMER_PAYMENT: 'Customer payments', DEBIT_NOTE: 'Debit note receipts' };
 export const cashNet = (e) => e.lines.filter((l) => CASH_CODES.includes(l.account)).reduce((s, l) => s + l.debit - l.credit, 0);
 export function cashFlow(allEntries, from) {
   let opening = 0, closing = 0; const by = new Map();
@@ -73,7 +73,7 @@ export function cashFlow(allEntries, from) {
 export function vatReturn(entries, sales) {
   let output = 0, returns = 0, input = 0;
   for (const e of entries) for (const l of e.lines) if (l.account === '2100') {
-    if (e.eventType === 'SALE') output += l.credit - l.debit; else if (e.eventType === 'RETURN') returns += l.debit - l.credit; else if (e.eventType === 'EXPENSE') input += l.debit - l.credit;
+    if (e.eventType === 'SALE' || e.eventType === 'DEBIT_NOTE') output += l.credit - l.debit; else if (e.eventType === 'RETURN') returns += l.debit - l.credit; else if (e.eventType === 'EXPENSE') input += l.debit - l.credit;
   }
   const cat = { standard: { gross: 0, net: 0, vat: 0 }, zero: { gross: 0, net: 0, vat: 0 }, exempt: { gross: 0, net: 0, vat: 0 } };
   for (const s of sales) for (const l of s.lines || []) { const c = cat[l.taxCategory] || cat.standard; c.gross += l.gross; c.net += l.net; c.vat += l.vat; }

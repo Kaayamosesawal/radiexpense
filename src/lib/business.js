@@ -43,7 +43,7 @@ export function useBusiness() {
         const wanted = role === 'owner' ? saved : assigns?.[u.uid];
         setS({
         userName: link?.name || link?.fullName || (!link && ownerDoc?.fullName) || u.displayName || u.email || '',
-        loading: multi && (branches === null || assigns === null), branches: list, extraBranches: extra, assignments: assigns || {}, error, uid: u.uid, ownerUid: link?.ownerUid || u.uid, role: roleOfLink(link),            // 'owner', or the team member's access areas / role: never defaults a team member to owner
+        loading: !ownerDoc || (multi && (branches === null || assigns === null)), branches: list, extraBranches: extra, assignments: assigns || {}, error, uid: u.uid, ownerUid: link?.ownerUid || u.uid, role: roleOfLink(link),            // 'owner', or the team member's access areas / role: never defaults a team member to owner
         owner: ownerDoc || {}, branchId: list.some((b) => b.id === wanted) ? wanted : 'main', type: typeOf(ownerDoc?.businessType), sector: sectorOf(ownerDoc?.businessType), isPro: isProActive(ownerDoc), limits: limitsFor(ownerDoc),
         });
       };

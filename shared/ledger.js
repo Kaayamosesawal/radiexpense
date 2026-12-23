@@ -97,6 +97,12 @@ export function returnEntry({ uid, branchId, returnId, refundMethod, net, vat, c
   return finalize({ uid, branchId, eventType: 'RETURN', sourceId: returnId, description: `Return ${returnId}`, lines, actor });
 }
 
+/** DEBIT NOTE: an extra charge on an earlier sale, paid now. Dr money account / Cr revenue + VAT. */
+export function debitNoteEntry({ uid, branchId, noteId, amount, net, vat, method = 'cash', actor }) {
+  return finalize({ uid, branchId, eventType: 'DEBIT_NOTE', sourceId: noteId, description: `Debit note ${noteId}`,
+    lines: [line(TENDER_ACCOUNT[method] || ACCOUNTS.CASH, amount, 0, method), line(ACCOUNTS.REVENUE, 0, net), line(ACCOUNTS.VAT_PAYABLE, 0, vat)], actor });
+}
+
 /** RECEIPT (goods received): Dr Inventory (+ input VAT deferred) / Cr Accounts Payable. */
 export function receiptEntry({ uid, branchId, grnId, total, actor }) {
   return finalize({ uid, branchId, eventType: 'RECEIPT', sourceId: grnId, description: `Goods received ${grnId}`,

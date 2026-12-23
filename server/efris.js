@@ -2,8 +2,9 @@
 // Checkout writes an `efrisQueue/{id}` job inside the same transaction as the sale.
 // This worker drains due jobs in the background with lease locking and exponential backoff.
 
-import { FieldValue, Timestamp } from 'firebase-admin/firestore';
+import { FieldValue } from 'firebase-admin/firestore';
 import { EFRIS_STATUS, EFRIS_TYPES, FISCAL } from '../shared/efrisJob.js';
+import { limitsFor } from '../shared/tiers.js';
 
 const MAX_ATTEMPTS = 12;
 const LEASE_MS = 60_000;
@@ -33,6 +34,9 @@ const toMillis = (v) => {
   return Number.isNaN(parsed) ? 0 : parsed;
 };
 
+const isLive = () => (process.env.EFRIS_MODE || 'mock').toLowerCase() === 'live';
+const ADJUSTMENTS = [EFRIS_TYPES.CREDIT_NOTE, EFRIS_TYPES.DEBIT_NOTE];
+
 async function liveSubmit(job, business) {
   if (!business?.efris?.tin || !business?.efris?.deviceNo) {
     throw new PermanentError('Business has no EFRIS TIN / device number configured');
@@ -41,10 +45,16 @@ async function liveSubmit(job, business) {
     throw new Error('EFRIS_URL is not configured');
   }
 
+  // URA interface codes. Confirm them against the current specification or your integrator's documentation.
   const interfaceCode = {
     [EFRIS_TYPES.INVOICE]: 'T109',
+    [EFRIS_TYPES.DEBIT_NOTE]: 'T109',
     [EFRIS_TYPES.CREDIT_NOTE]: 'T110',
+    [EFRIS_TYPES.FDN_CHECK]: 'T108',
+    [EFRIS_TYPES.GOODS]: 'T130',
     [EFRIS_TYPES.STOCK_IN]: 'T131',
+    [EFRIS_TYPES.STOCK_ADJUST]: 'T131',
+    [EFRIS_TYPES.STOCK_TRANSFER]: 'T139',
   }[job.type];
 
   if (!interfaceCode) {
@@ -57,6 +67,7 @@ async function liveSubmit(job, business) {
     signal: AbortSignal.timeout(20_000),
     body: JSON.stringify({
       interfaceCode,
+      jobType: job.type,
       tin: business.efris.tin,
       deviceNo: business.efris.deviceNo,
       jobId: job.id,
@@ -74,40 +85,59 @@ async function liveSubmit(job, business) {
   }
 
   const data = await res.json().catch(() => ({}));
-  return {
-    fdn: data.fdn || data.fiscalDocumentNumber || `${Date.now()}`,
-    verificationCode: data.verificationCode || '',
-    qrCode: data.qrCode || '',
-    raw: data,
-  };
+  if (data.error) throw new PermanentError(`${interfaceCode}: ${String(data.error).slice(0, 300)}`);
+  const fdn = data.fdn || data.fiscalDocumentNumber || '';
+  const referenceNo = data.referenceNo || '';
+  // Never invent a fiscal number. Permanent, so nobody resends a document URA may already hold without checking.
+  if ([EFRIS_TYPES.INVOICE, EFRIS_TYPES.DEBIT_NOTE].includes(job.type) && !fdn) throw new PermanentError('No FDN in the reply. Check EFRIS before retrying.');
+  if (job.type === EFRIS_TYPES.CREDIT_NOTE && !fdn && !referenceNo) throw new PermanentError('No FDN or reference in the reply. Check EFRIS before retrying.');
+  if (job.type === EFRIS_TYPES.FDN_CHECK && typeof data.found !== 'boolean') throw new PermanentError('The reply did not say whether the FDN exists.');
+  return { fdn, referenceNo, verificationCode: data.verificationCode || '', qrCode: data.qrCode || '', raw: data };
 }
 
 async function submitToURA(job, business) {
-  if ((process.env.EFRIS_MODE || 'mock').toLowerCase() !== 'live') {
+  if (!isLive()) {
     await new Promise((r) => setTimeout(r, 150));
     const failRate = Number(process.env.EFRIS_MOCK_FAIL_RATE || 0);
-    if (failRate > 0 && Math.random() < failRate) {
-      throw new Error('URA gateway timeout (mock)');
-    }
-    const fdn = `${Date.now()}${Math.floor(Math.random() * 1e4)}`;
-    return {
-      fdn,
-      verificationCode: fdn.slice(-8),
-      qrCode: `https://efris.ura.go.ug/verify?fdn=${fdn}`,
-    };
+    if (failRate > 0 && Math.random() < failRate) throw new Error('URA gateway timeout (mock)');
+    // Test mode is clearly marked and never looks like a URA document.
+    return { test: true, fdn: `TEST-${Date.now()}`, referenceNo: '', verificationCode: '', qrCode: '' };
   }
   return liveSubmit(job, business);
 }
 
+/** Adds what only the server should trust: product codes and the original invoice's FDN. */
+async function prepare(db, job) {
+  const code = async (productId) => {
+    if (!productId) return '';
+    const p = (await db.collection('products').doc(productId).get()).data();
+    return p?.uid === job.uid ? p.efrisCode || '' : '';
+  };
+  const payload = { ...(job.payload || {}) };
+  if (payload.productId) payload.goodsCode = await code(payload.productId);
+  if (payload.lines) payload.lines = await Promise.all(payload.lines.map(async (l) => ({ ...l, goodsCode: await code(l.productId) })));
+  if (ADJUSTMENTS.includes(job.type)) {
+    const sale = (await db.collection('sales').doc(String(payload.saleId)).get()).data();
+    if (!sale || sale.uid !== job.uid) throw new PermanentError('Original sale not found');
+    const ready = sale.fiscalStatus === FISCAL.DONE || (!isLive() && sale.fiscalStatus === FISCAL.TEST);
+    if (!ready) throw new Error('Waiting for the original invoice to be fiscalised');
+    payload.originalFdn = sale.fdn || '';
+  }
+  return { ...job, payload };
+}
+
+/** Where the app reads the result from. Other job types keep it on the queue job only. */
 function targetDocRef(db, job) {
   if (!job.uid || !job.refId) return null;
-  if (job.type === EFRIS_TYPES.INVOICE) {
-    return db.collection('users').doc(job.uid).collection('sales').doc(job.refId);
-  }
-  if (job.type === EFRIS_TYPES.CREDIT_NOTE) {
-    return db.collection('users').doc(job.uid).collection('creditNotes').doc(job.refId);
-  }
+  if (job.type === EFRIS_TYPES.INVOICE) return db.collection('sales').doc(job.refId);
+  if (job.type === EFRIS_TYPES.CREDIT_NOTE) return db.collection('returns').doc(job.refId);
   return null;
+}
+
+async function writeTarget(ref, job, fields) {
+  if (!ref) return;
+  const snap = await ref.get();
+  if (snap.exists && snap.data().uid === job.uid) await ref.set({ ...fields, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
 }
 
 async function claimJob(db, docRef, workerId, nowMs) {
@@ -116,9 +146,8 @@ async function claimJob(db, docRef, workerId, nowMs) {
     if (!snap.exists) return null;
     const job = snap.data();
 
-    if (job.status === EFRIS_STATUS.DONE || job.status === EFRIS_STATUS.DEAD) {
-      return null;
-    }
+    // FAILED and DEAD wait for the owner to press Retry, which sets them back to PENDING.
+    if (job.status !== EFRIS_STATUS.PENDING) return null;
 
     const nextAttemptAt = toMillis(job.nextAttemptAt);
     if (nextAttemptAt > nowMs) return null;
@@ -130,7 +159,7 @@ async function claimJob(db, docRef, workerId, nowMs) {
     tx.update(docRef, {
       attempts,
       lockedBy: workerId,
-      leaseUntil: Timestamp.fromMillis(nowMs + LEASE_MS),
+      leaseUntil: nowMs + LEASE_MS,
       updatedAt: FieldValue.serverTimestamp(),
     });
 
@@ -152,7 +181,10 @@ async function processJob(db, docRef, workerId) {
       if (userSnap.exists) business = userSnap.data();
     }
 
-    const fiscal = await submitToURA(job, business);
+    // Real plan enforcement: the screen lock alone can be bypassed.
+    if (!business || !limitsFor(business).efris || !business.efris?.enabled) throw new PermanentError('EFRIS needs an active Gold or Platinum plan with EFRIS switched on');
+
+    const fiscal = await submitToURA(await prepare(db, job), business);
 
     await docRef.update({
       status: EFRIS_STATUS.DONE,
@@ -164,16 +196,9 @@ async function processJob(db, docRef, workerId) {
       updatedAt: FieldValue.serverTimestamp(),
     });
 
-    if (docTarget) {
-      await docTarget.set(
-        {
-          efrisStatus: FISCAL.DONE,
-          efris: fiscal,
-          updatedAt: FieldValue.serverTimestamp(),
-        },
-        { merge: true }
-      );
-    }
+    await writeTarget(docTarget, job, fiscal.test
+      ? { fiscalStatus: FISCAL.TEST }
+      : { fiscalStatus: fiscal.fdn ? FISCAL.DONE : FISCAL.PENDING, fdn: fiscal.fdn, verificationCode: fiscal.verificationCode, fiscalQr: fiscal.qrCode, fiscalReference: fiscal.referenceNo });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     const permanent = err instanceof PermanentError;
@@ -191,20 +216,11 @@ async function processJob(db, docRef, workerId) {
       lastError: message.slice(0, 500),
       lockedBy: FieldValue.delete(),
       leaseUntil: FieldValue.delete(),
-      nextAttemptAt: Timestamp.fromMillis(Date.now() + delay),
+      nextAttemptAt: Date.now() + delay,
       updatedAt: FieldValue.serverTimestamp(),
     });
 
-    if (docTarget) {
-      await docTarget.set(
-        {
-          efrisStatus: nextStatus === EFRIS_STATUS.PENDING ? FISCAL.RETRYING : FISCAL.FAILED,
-          efrisError: message.slice(0, 500),
-          updatedAt: FieldValue.serverTimestamp(),
-        },
-        { merge: true }
-      );
-    }
+    await writeTarget(docTarget, job, { fiscalStatus: nextStatus === EFRIS_STATUS.PENDING ? FISCAL.RETRYING : FISCAL.FAILED, fiscalError: message.slice(0, 500) });
 
     console.error(`[EFRIS] Job ${job.id} -> ${nextStatus}: ${message}`);
   }
@@ -224,11 +240,10 @@ export function startEfrisWorker(db, { pollMs = POLL_MS, batchSize = BATCH_SIZE 
     if (stopped || running) return;
     running = true;
     try {
-      const nowTs = Timestamp.now();
       const snap = await db
         .collection('efrisQueue')
-        .where('status', 'in', [EFRIS_STATUS.PENDING, EFRIS_STATUS.FAILED])
-        .where('nextAttemptAt', '<=', nowTs)
+        .where('status', '==', EFRIS_STATUS.PENDING)
+        .where('nextAttemptAt', '<=', Date.now())   // a number, like the app writes: Firestore never matches a number against a Timestamp
         .limit(batchSize)
         .get();
 

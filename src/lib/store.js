@@ -1,5 +1,5 @@
 // Inventory, POS and books: written straight to Firestore. firestore.rules decides who may write what.
-import { collection, doc, getCountFromServer, getDoc, getDocs, query, runTransaction, serverTimestamp, updateDoc, where, writeBatch } from 'firebase/firestore';
+import { collection, doc, getCountFromServer, getDoc, getDocs, query, runTransaction, serverTimestamp, setDoc, updateDoc, where, writeBatch } from 'firebase/firestore';
 import { db } from '../firebase/config.js';
 import { can, mapHeaders, normaliseTax } from '../../shared/tiers.js';
 import { hasFeature } from '../../shared/plans.js';
@@ -279,21 +279,67 @@ export async function saveEfrisSettings(biz, { tin, deviceNo, enabled }) {
   await updateDoc(ref('users', biz.ownerUid), { efris: { tin: String(tin), deviceNo: String(deviceNo), enabled: !!enabled } });
 }
 
-// ── Goods received (used by the Restock button), stock adjustments and returns ──
-// Supplier credit is journalled as Dr Inventory / Cr cash paid / Cr Accounts Payable owed, and settled with
-// Dr Accounts Payable / Cr cash. receiptEntry (shared/ledger.js) supplies the inventory and cash accounts; only the payable account is named here.
-// If your chart of accounts uses another code for "Accounts payable", change it in this one place.
-const ACCT_PAYABLE = { account: '2100', accountName: 'Accounts payable' };
-const PAYER_ROLES = ['owner', 'manager', 'accountant'];   // same people the rules' canPaySuppliers allows
+// ── EFRIS actions from the Books page ──
+const needEfris = (biz) => { if (!efrisOn(biz)) throw err(402, 'Turn EFRIS on first (Gold or Platinum plan, then your Profile page).'); };
 
-/** The ledger's own receipt entry is Dr inventory / Cr cash. Part-paid or unpaid goods split the credit: cash for what was paid, payable for the rest. */
-function purchaseEntry(base, total, paid) {
-  const inv = base.lines.find((l) => l.debit > 0), cash = base.lines.find((l) => l.credit > 0);
-  if (!inv || !cash) throw err(500, 'Cannot build the purchase journal entry from the ledger receipt entry');
-  const lines = [{ ...inv, debit: total, credit: 0 },
-    ...(paid > 0 ? [{ ...cash, debit: 0, credit: paid }] : []),
-    { ...ACCT_PAYABLE, debit: 0, credit: L.r0(total - paid) }];
-  return { ...base, lines, totalDebit: total, totalCredit: total, description: `${base.description || 'Goods received'} (on credit)` };
+/** Save the URA commodity code on a product and queue its registration with EFRIS. */
+export async function registerGoods(biz, product, code) {
+  need(biz, 'manage_inventory'); needEfris(biz);
+  const efrisCode = String(code || '').trim();
+  if (!/^\d{6,18}$/.test(efrisCode)) throw err(400, 'Enter the commodity code from the EFRIS product list (digits only)');
+  const j = efrisJob({ uid: biz.ownerUid, type: 'GOODS', refId: `${product.id}_${Date.now()}`,
+    payload: { productId: product.id, name: product.name, unit: product.unit || 'pc', price: product.price, taxCategory: product.taxCategory || 'standard' } });
+  const batch = writeBatch(db);
+  batch.update(ref('products', product.id), { efrisCode, updatedAt: Date.now() });
+  batch.set(ref('efrisQueue', j.id), j);
+  await batch.commit();
+}
+
+/** Seller's debit note: an extra charge on one line of an earlier invoice, paid now. `noteId` is the idempotency key. */
+export async function issueDebitNote(biz, { noteId, saleId, productId, amount, method = 'cash', reason }) {
+  need(biz, 'refund'); needEfris(biz);
+  amount = L.r0(Number(amount));
+  if (!(amount > 0)) throw err(400, 'Enter an amount greater than zero');
+  if (!String(reason || '').trim()) throw err(400, 'Give a reason for the extra charge');
+  if (method === 'credit' || !L.TENDER_ACCOUNT[method]) throw err(400, 'Choose how the customer paid');
+  const uid = biz.ownerUid;
+  await runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref('sales', saleId));
+    if (!snap.exists() || snap.data().uid !== uid) throw err(404, 'Sale not found');
+    const s = snap.data(), sl = s.lines.find((x) => x.productId === productId);
+    if (!sl) throw err(400, 'Choose an item on that invoice');
+    if (s.fiscalStatus === 'NOT_ENABLED') throw err(400, 'That sale was never sent to EFRIS');
+    const { net, vat } = L.splitVat(amount, sl.taxCategory);
+    const je = L.debitNoteEntry({ uid, branchId: s.branchId, noteId, amount, net, vat, method, actor: { uid: biz.uid } });
+    const j = efrisJob({ uid, type: 'DEBIT_NOTE', refId: noteId, payload: { saleId, method, reason: String(reason).trim().slice(0, 200), net, vat, amount,
+      lines: [{ productId, name: sl.name, taxCategory: sl.taxCategory, gross: amount }] } });
+    tx.set(ref('journalEntries', je.id), { ...je, createdAt: Date.now() });
+    tx.set(ref('efrisQueue', j.id), j);
+  });
+}
+
+/** Ask EFRIS whether a supplier's fiscal document number exists. The answer comes back on the queue job. */
+export async function requestFdnCheck(biz, fdn) {
+  need(biz, 'view_reports'); needEfris(biz);
+  const clean = String(fdn || '').trim();
+  if (!/^\d{12,20}$/.test(clean)) throw err(400, 'An FDN is 12 to 20 digits');
+  const j = efrisJob({ uid: biz.ownerUid, type: 'FDN_CHECK', refId: `${clean}_${Date.now()}`, payload: { fdn: clean } });
+  await setDoc(ref('efrisQueue', j.id), j);
+}
+
+// ── Goods received (used by the Restock button), stock adjustments and returns ──
+// Goods received: Dr Inventory / Cr the money account for what was paid now / Cr Accounts Payable for what is still owed.
+// Paying the supplier later: Dr Accounts Payable / Cr the money account. Account codes come from shared/ledger.js.
+const PAYER_ROLES = ['owner', 'manager', 'accountant'];   // same people the rules' canPaySuppliers allows
+// The restock screens offer "Mobile money", which is not one of the POS tender names.
+const paidFrom = (method) => (method === 'mobile' ? L.ACCOUNTS.MOMO_CLEARING : L.TENDER_ACCOUNT[method] || L.ACCOUNTS.CASH);
+
+function purchaseEntry(base, total, paid, method) {
+  const owed = L.r0(total - paid);
+  const lines = [L.line(L.ACCOUNTS.INVENTORY, total, 0),
+    ...(paid > 0 ? [L.line(paidFrom(method), 0, paid)] : []),
+    ...(owed > 0 ? [L.line(L.ACCOUNTS.PAYABLE, 0, owed)] : [])];
+  return { ...base, lines, ...L.assertBalanced(lines), ...(owed > 0 && { description: `${base.description} (on credit)` }) };
 }
 
 /**
@@ -326,7 +372,7 @@ export async function receiveGoods(biz, { grnId, branchId = biz.branchId || 'mai
     if (owed > 0 && !who) throw err(400, 'Enter the supplier you owe');
     if (total > 0) {   // nothing to journal for free stock (same as the opening-stock path)
       const base = L.receiptEntry({ uid, branchId, grnId, total, actor: { uid: biz.uid } });
-      tx.set(je, { ...(owed > 0 ? purchaseEntry(base, total, paidNow) : base), createdAt: Date.now() });
+      tx.set(je, { ...purchaseEntry(base, total, paidNow, method), createdAt: Date.now() });
       tx.set(ref('purchases', grnId), { uid, branchId, supplier: who, method, dueDate: dueDate || null, total, paid: paidNow, balance: owed,
         status: owed === 0 ? 'PAID' : paidNow > 0 ? 'PARTIAL' : 'UNPAID',
         lines: lines.map((l) => ({ productId: l.productId, name: String(l.name || '').slice(0, 120), qty: l.qty, unitCost: l.unitCost, ...(l.unit && l.unitQty > 0 && { unit: String(l.unit).slice(0, 30), unitQty: Number(l.unitQty) }) })), createdAt: Date.now() });
@@ -351,14 +397,12 @@ export async function payPurchase(biz, { payId, purchaseId, amount, method = 'ca
     const p = snap.data();
     if (amount > p.balance) throw err(400, `Only ${p.balance.toLocaleString()} is still owed on this purchase`);
     const paid = L.r0(p.paid + amount), balance = L.r0(p.total - paid);
-    const base = L.receiptEntry({ uid, branchId: p.branchId, grnId: payId, total: amount, actor: { uid: biz.uid } });
-    const cash = base.lines.find((l) => l.credit > 0);
-    if (!cash) throw err(500, 'Cannot build the payment journal entry');
+    const base = L.supplierPaymentEntry({ uid, branchId: p.branchId, payId, amount, actor: { uid: biz.uid } });
+    const lines = [L.line(L.ACCOUNTS.PAYABLE, amount, 0), L.line(paidFrom(method), 0, amount)];
     const jid = `je_SUPPAY_${payId}`;
     tx.update(purRef, { paid, balance, status: balance === 0 ? 'PAID' : 'PARTIAL', updatedAt: Date.now() });
     tx.set(payRef, { uid, branchId: p.branchId, purchaseId, supplier: p.supplier, amount, method, createdAt: Date.now() });
-    tx.set(ref('journalEntries', jid), { ...base, id: jid, eventType: 'SUPPLIER_PAYMENT', description: `Paid supplier ${p.supplier || ''}`.trim(),
-      lines: [{ ...ACCT_PAYABLE, debit: amount, credit: 0 }, { ...cash, debit: 0, credit: amount }], totalDebit: amount, totalCredit: amount, createdAt: Date.now() });
+    tx.set(ref('journalEntries', jid), { ...base, id: jid, description: `Paid supplier ${p.supplier || ''}`.trim(), lines, createdAt: Date.now() });
     return { duplicate: false, balance };
   });
 }
@@ -377,6 +421,7 @@ export async function adjustStock(biz, { adjId, branchId = biz.branchId || 'main
     tx.set(stockRef, { ...next, uid, branchId, productId, updatedAt: Date.now() }, { merge: true });
     tx.set(ref('stockMovements', adjId), { uid, branchId, productId, type, qty: qtyDelta, value, reason, refId: adjId, createdAt: Date.now() });
     if (value) tx.set(ref('journalEntries', `je_${type}_${adjId}`), { ...L.adjustmentEntry({ uid, branchId, adjId, value, eventType: type, actor: { uid: biz.uid } }), createdAt: Date.now() });
+    if (efrisOn(biz)) { const j = efrisJob({ uid, type: 'STOCK_ADJUST', refId: adjId, payload: { productId, qtyDelta, reason, writeOff: !!writeOff, branchId } }); tx.set(ref('efrisQueue', j.id), j); }
     tx.set(ref('auditLogs', adjId), { uid, actor: biz.uid, action: type, productId, qtyDelta, reason, at: Date.now(), createdAt: Date.now() });
     return { duplicate: false, value };
   });
@@ -461,6 +506,7 @@ export async function receiveTransfer(biz, id, qty) {
     const total = r3(st.qty + qty), had = Math.max(st.qty, 0);
     tx.set(sRef, { uid: t.uid, branchId: t.to, productId: t.productId, qty: total, avgCost: (had * st.avgCost + qty * t.unitCost) / (had + qty), batches: [...(st.batches || []), ...moved], updatedAt: Date.now() }, { merge: true });
     const got = r3(t.receivedQty + qty);
+    if (efrisOn(biz)) { const j = efrisJob({ uid: t.uid, type: 'STOCK_TRANSFER', refId: `${id}_${got}`, payload: { productId: t.productId, qty, from: t.from, to: t.to } }); tx.set(ref('efrisQueue', j.id), j); }
     tx.set(ref('stockMovements', `${id}_in_${got}`), { uid: t.uid, branchId: t.to, productId: t.productId, type: 'TRANSFER_IN', qty, value: L.r0(qty * t.unitCost), refId: id, createdAt: Date.now() });
     tx.update(tRef, { receivedQty: got, batches: rest, status: got >= t.qty ? 'received' : 'in_transit', receivedBy: biz.uid, receivedAt: Date.now() });
   });

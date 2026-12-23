@@ -72,7 +72,7 @@ export default function Tax({ biz, books, range }) {
         {!jobs.items.length && <Empty>No jobs yet.</Empty>}
         {jobs.items.map((j) => (
           <div key={j.id} className="flex flex-wrap items-center justify-between gap-2 border-t py-2 text-sm">
-            <span><Chip tone={TONE[j.status]}>{j.status}</Chip> <span className="ml-2">{j.type} · {String(j.refId).slice(0, 8)}</span>{j.fdn && <span className="ml-2 text-xs text-gray-500">FDN {j.fdn}</span>}</span>
+            <span><Chip tone={TONE[j.status]}>{j.status}</Chip> <span className="ml-2">{j.type} · {String(j.refId).slice(0, 8)}</span>{j.fiscal?.fdn && <span className="ml-2 text-xs text-gray-500">FDN {j.fiscal.fdn}</span>}</span>
             <span className="text-xs text-gray-500">{j.lastError && `${j.lastError} (try ${j.attempts})`}</span>
             {['FAILED', 'DEAD'].includes(j.status) && <button className={btn.outline} onClick={() => retry(j.id)}>Retry</button>}
           </div>))}

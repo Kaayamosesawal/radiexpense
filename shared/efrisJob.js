@@ -1,7 +1,10 @@
 // EFRIS queue jobs. The app writes a job together with the sale (one atomic commit); the server worker drains the queue.
-export const EFRIS_TYPES = { INVOICE: 'INVOICE', CREDIT_NOTE: 'CREDIT_NOTE', STOCK_IN: 'STOCK_IN' };
+export const EFRIS_TYPES = {
+  INVOICE: 'INVOICE', CREDIT_NOTE: 'CREDIT_NOTE', DEBIT_NOTE: 'DEBIT_NOTE', GOODS: 'GOODS',
+  STOCK_IN: 'STOCK_IN', STOCK_ADJUST: 'STOCK_ADJUST', STOCK_TRANSFER: 'STOCK_TRANSFER', FDN_CHECK: 'FDN_CHECK',
+};
 export const EFRIS_STATUS = { PENDING: 'PENDING', DONE: 'DONE', FAILED: 'FAILED', DEAD: 'DEAD' };
-export const FISCAL = { OFF: 'NOT_ENABLED', PENDING: 'PENDING', RETRYING: 'FISCAL_RETRYING', DONE: 'FISCALISED', FAILED: 'FISCAL_FAILED' };
+export const FISCAL = { OFF: 'NOT_ENABLED', PENDING: 'PENDING', RETRYING: 'FISCAL_RETRYING', DONE: 'FISCALISED', TEST: 'TEST_ONLY', FAILED: 'FISCAL_FAILED' };
 
 /** Only what URA needs, instead of copying the whole sale document into the queue (smaller writes, cheaper reads). */
 export function invoicePayload(sale) {

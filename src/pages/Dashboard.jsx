@@ -46,7 +46,13 @@ export default function Dashboard() {
   const sales = useLive(() => o && query(collection(db, 'sales'), where('uid', '==', o), where('createdAt', '>=', day.getTime()), orderBy('createdAt', 'desc'), limit(500)), [o]);
   const products = useLive(() => o && query(collection(db, 'products'), where('uid', '==', o)), [o]);
   const stock = useLive(() => o && query(collection(db, 'stock'), where('uid', '==', o)), [o]);
-  if (biz.loading) return <p className="p-6 text-sm text-gray-500">Loading…</p>;
+  // One loading screen until everything is in, so zeros and "Add your first item" never flash before the real figures.
+  if (biz.loading || sales.loading || products.loading || stock.loading) return (
+    <div role="status" aria-label="Loading your workspace" className="space-y-4 p-4">
+      <div className="h-12 w-48 animate-pulse rounded-2xl bg-gray-100 motion-reduce:animate-none" />
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">{[0, 1, 2, 3].map((i) => <div key={i} className="h-28 animate-pulse rounded-3xl bg-gray-100 motion-reduce:animate-none" />)}</div>
+      <div className="h-56 animate-pulse rounded-3xl bg-gray-100 motion-reduce:animate-none" />
+    </div>);
 
   const total = sales.items.reduce((s, x) => s + x.total, 0);
   const cogs = sales.items.reduce((s, x) => s + (x.cogs || 0), 0);

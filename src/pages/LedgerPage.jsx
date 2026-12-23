@@ -1,5 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useBusiness } from '../lib/business.js';
+import { hasFeature } from '../../shared/plans.js';
+import Efris from '../features/books/Efris.jsx';
 import { PERIODS, periodRange, useBooks } from '../hooks/useBooks.js';
 import ProGate from '../features/inventory/ProGate.jsx';
 import Overview from '../features/books/Overview.jsx';
@@ -15,7 +17,7 @@ import Aging from '../features/books/Aging.jsx';
 import { Alert, inputCls } from '../components/ui.jsx';
 
 // Which tabs need the shared period + journal data (the rest load their own).
-const TABS = [['overview', 'Overview', true], ['journal', 'Journal'], ['reports', 'Reports', true], ['tax', 'Tax & EFRIS', true], ['expenses', 'Expenses', true], ['budget', 'Budget'], ['savings', 'Savings'], ['loans', 'Loans'], ['aging', 'Who owes who'], ['adjust', 'Adjust & reconcile']];
+const TABS = [['overview', 'Overview', true], ['journal', 'Journal'], ['reports', 'Reports', true], ['tax', 'Tax & EFRIS', true], ['efris', 'EFRIS documents', true], ['expenses', 'Expenses', true], ['budget', 'Budget'], ['savings', 'Savings'], ['loans', 'Loans'], ['aging', 'Who owes who'], ['adjust', 'Adjust & reconcile']];
 
 export default function LedgerPage() {
   const biz = useBusiness(); const [tab, setTab] = useState('overview'); const [kind, setKind] = useState('month');
@@ -23,7 +25,7 @@ export default function LedgerPage() {
   const books = useBooks(biz, range);
   if (biz.loading) return <p className="p-6 text-sm text-gray-500">Loading…</p>;
   if (!biz.can('view_reports') && !biz.can('expenses')) return <p className="p-6 font-bold">Your role doesn’t have access to the books.</p>;
-  if (!biz.isPro) return (
+  if (!hasFeature(biz, 'accounting')) return (
     <div className="space-y-3 p-4"><h1 className="text-xl font-black">Books</h1>
       <ProGate title="Business books & accounting" points={['Automatic double-entry from every sale, restock and stock adjustment', 'Profit & Loss, balance sheet, trial balance and cash flow, exportable to PDF', 'VAT summary and EFRIS fiscalisation for businesses that qualify', 'Expenses, budgets, savings goals and loan tracking in one place']} />
       <p className="text-center text-xs text-gray-500">Your sales and stock are still being recorded in the books on the Free plan. Upgrading unlocks them instantly.</p></div>);
@@ -40,7 +42,7 @@ export default function LedgerPage() {
       <Alert>{books.error}</Alert>
       {books.loading && TABS.find((t) => t[0] === tab)[2] ? <p className="text-sm text-gray-500">Loading…</p> : (<>
         {tab === 'overview' && <Overview {...shared} />}{tab === 'journal' && <Journal {...shared} />}{tab === 'reports' && <Reports {...shared} />}
-        {tab === 'tax' && <Tax {...shared} />}{tab === 'expenses' && <Expenses {...shared} />}
+        {tab === 'tax' && <Tax {...shared} />}{tab === 'efris' && <Efris {...shared} />}{tab === 'expenses' && <Expenses {...shared} />}
         {tab === 'budget' && <Budget biz={biz} />}{tab === 'savings' && <Savings biz={biz} />}{tab === 'loans' && <Loans biz={biz} />}{tab === 'aging' && <Aging biz={biz} />}{tab === 'adjust' && <Adjust biz={biz} />}
       </>)}
     </div>);
