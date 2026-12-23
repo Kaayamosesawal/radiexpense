@@ -2,7 +2,7 @@ import { collection, query, where } from 'firebase/firestore';
 import { useEffect, useState } from 'react';
 import { getAuth, onAuthStateChanged } from 'firebase/auth';
 import { getFirestore, doc, onSnapshot } from 'firebase/firestore';
-import { can, isProActive, limitsFor, roleOfLink, sectorOf, typeOf } from '../../shared/tiers.js';
+import { can, isProActive, limitsFor, roleOfLink, sectorOf, profileOf } from '../../shared/tiers.js';
 
 export const API = import.meta.env.VITE_API_URL || 'http://localhost:4000';
 
@@ -44,7 +44,7 @@ export function useBusiness() {
         setS({
         userName: link?.name || link?.fullName || (!link && ownerDoc?.fullName) || u.displayName || u.email || '',
         loading: !ownerDoc || (multi && (branches === null || assigns === null)), branches: list, extraBranches: extra, assignments: assigns || {}, error, uid: u.uid, ownerUid: link?.ownerUid || u.uid, role: roleOfLink(link),            // 'owner', or the team member's access areas / role: never defaults a team member to owner
-        owner: ownerDoc || {}, branchId: list.some((b) => b.id === wanted) ? wanted : 'main', type: typeOf(ownerDoc?.businessType), sector: sectorOf(ownerDoc?.businessType), isPro: isProActive(ownerDoc), limits: limitsFor(ownerDoc),
+        owner: ownerDoc || {}, branchId: list.some((b) => b.id === wanted) ? wanted : 'main', type: profileOf(ownerDoc), sector: sectorOf(ownerDoc?.businessType), isPro: isProActive(ownerDoc), limits: limitsFor(ownerDoc),
         });
       };
       const watchOwner = (ownerUid) => {

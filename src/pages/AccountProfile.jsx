@@ -7,7 +7,8 @@ import { printProfileWithTerms } from '../lib/profilePdf.js';
 import { saveEfrisSettings } from '../lib/store.js';
 import { authMessage, changePassword, logoutEverywhere, updateProfile } from '../firebase/accounts.js';
 import { createMember, deleteMember, listActivity, listTeam, resetMemberPassword, updateMember } from '../firebase/teamApi.js';
-import { BUSINESS_TYPES, SECTORS, TIERS, sectorOf, typesIn } from '../../shared/tiers.js';
+import { SECTORS, TIERS, keysOf, sectorOf, typeLabels } from '../../shared/tiers.js';
+import BusinessPicker from '../components/BusinessPicker.jsx';
 import { MODULES } from '../../shared/teamAccess.js';
 import { GROUPS } from '../lib/activity.js';
 import { PLANS, hasFeature, planOf } from '../../shared/plans.js';
@@ -74,8 +75,9 @@ function ProfileSection({ user, profile, biz, pro }) {
     if (form.businessName.trim().length < 2 || form.fullName.trim().length < 3) return setNote({ kind: 'error', text: 'Name and business name are required.' });
     if (form.tin && !/^\d{10}$/.test(form.tin)) return setNote({ kind: 'error', text: 'A TIN has 10 digits.' });
     if (form.brn && !brnOk(form.brn.trim())) return setNote({ kind: 'error', text: 'Enter the BRN/ERN exactly as on your URSB certificate, or leave it blank.' });
+    if (!form.businessTypes.length) return setNote({ kind: 'error', text: 'Tick at least one kind of business.' });
     setBusy(true);
-    try { await updateProfile(user.uid, { ...form, brn: (form.brn || '').trim().toUpperCase() }); setForm(null); setNote({ kind: 'success', text: 'Profile saved.' }); }
+    try { await updateProfile(user.uid, { ...form, businessType: form.businessTypes[0], brn: (form.brn || '').trim().toUpperCase() }); setForm(null); setNote({ kind: 'success', text: 'Profile saved.' }); }
     catch (x) { setNote({ kind: 'error', text: authMessage(x) }); }
     setBusy(false);
   };
@@ -87,7 +89,7 @@ function ProfileSection({ user, profile, biz, pro }) {
       title: `${profile.businessName || 'Account'} profile`, subtitle: 'Account details',
       rows: [
         ...Object.entries(LABELS).map(([k, l]) => [l, profile[k]]),
-        ['Email', profile.email], ['Registered as', SECTORS[sectorOf(profile.businessType)].label], ['Business type', BUSINESS_TYPES[profile.businessType]?.label],
+        ['Email', profile.email], ['Registered as', SECTORS[sectorOf(profile.businessType)].label], ['Business types', typeLabels(profile)],
         ['Plan', pro ? `Pro · ${TIERS[biz.owner.tier]?.label || 'Pro'}` : 'Free'],
         ...(pro && exp ? [['Active until', exp.toLocaleDateString('en-UG', { dateStyle: 'long' })]] : []),
       ],
@@ -101,21 +103,20 @@ function ProfileSection({ user, profile, biz, pro }) {
         <h2 className="text-lg font-black">{pro ? 'Business profile' : 'Account profile'}</h2>
         {!form && <div className="flex gap-2">
           <button className={`${btn.outline} inline-flex items-center gap-1.5`} disabled={biz.loading} onClick={exportProfile}><Download size={14} aria-hidden="true" />PDF</button>
-          <button className={btn.outline} onClick={() => { setForm({ ...profile }); setNote({ text: '' }); }}>Edit</button></div>}
+          <button className={btn.outline} onClick={() => { setForm({ ...profile, businessTypes: keysOf(profile) }); setNote({ text: '' }); }}>Edit</button></div>}
       </div>
       <Alert kind={note.kind}>{note.text}</Alert>
       {form ? (
         <form onSubmit={save} className="grid gap-3 sm:grid-cols-2" noValidate>
           {Object.keys(LABELS).map((k) => <Field key={k} label={LABELS[k]}><input className={inputCls} value={form[k] || ''} onChange={(e) => setForm({ ...form, [k]: e.target.value })} /></Field>)}
-          <Field label="Business type"><select className={inputCls} value={form.businessType} onChange={(e) => setForm({ ...form, businessType: e.target.value })}>
-            {typesIn(sectorOf(profile.businessType)).map(([k, t]) => <option key={k} value={k}>{t.label}</option>)}</select></Field>
+          <div className="sm:col-span-2"><BusinessPicker sector={sectorOf(profile.businessType)} value={form.businessTypes} onChange={(businessTypes) => setForm((f) => ({ ...f, businessTypes }))} /></div>
           <div className="flex gap-2 sm:col-span-2"><button type="button" className={btn.outline} disabled={busy} onClick={() => setForm(null)}>Cancel</button><button className={btn.primary} disabled={busy}>{busy ? 'Saving…' : 'Save changes'}</button></div>
         </form>
       ) : (
         <dl className="grid gap-3 text-sm sm:grid-cols-2">
           <div><dt className="text-xs text-gray-500">Email (login)</dt><dd className="break-all">{profile.email}</dd></div>
           <div><dt className="text-xs text-gray-500">Registered as</dt><dd>{SECTORS[sectorOf(profile.businessType)].label}</dd></div>
-          <div><dt className="text-xs text-gray-500">Business type</dt><dd>{BUSINESS_TYPES[profile.businessType]?.label || '—'}</dd></div>
+          <div><dt className="text-xs text-gray-500">Business types</dt><dd>{typeLabels(profile) || '—'}</dd></div>
           {Object.entries(LABELS).filter(([k]) => profile[k]).map(([k, l]) => <div key={k}><dt className="text-xs text-gray-500">{l}</dt><dd className="break-words">{profile[k]}</dd></div>)}
           {!profile.brn && <div className="sm:col-span-2"><dt className="text-xs text-gray-500">BRN / ERN (URSB)</dt><dd className="text-gray-400">Not added. Press Edit if your business is registered with URSB.</dd></div>}
         </dl>)}

@@ -36,14 +36,21 @@ const BLANK = { name: '', phone: '', resource: '', time: '', minutes: 60, nights
 
 export default function BookingsPage() {
   const biz = useBusiness();
+  const [mode, setMode] = useState('');
   if (biz.loading || !biz.ownerUid) return <p className="p-6 text-sm text-gray-500">Loading…</p>;
   if (!biz.type.booking) return <p className="p-6 font-bold">Bookings are for service businesses.</p>;
-  return <Board key={`${biz.ownerUid}_${biz.branchId}_${biz.owner?.businessType}`} biz={biz} />;
+  const list = biz.type.bookings;
+  const cfg = list.find((c) => c.mode === mode) || list[0];
+  return (
+    <>
+      {list.length > 1 && <div className="flex flex-wrap gap-2 px-4 pt-4">{list.map((c) => (
+        <button key={c.mode} type="button" aria-pressed={c === cfg} onClick={() => setMode(c.mode)} className={`rounded-full px-3 py-1.5 text-xs font-black ${c === cfg ? 'bg-radi-orange text-white' : 'bg-white text-gray-600 shadow-premium'}`}>{c.title}</button>))}</div>}
+      <Board key={`${biz.ownerUid}_${biz.branchId}_${cfg.mode}`} biz={biz} cfg={cfg} />
+    </>);
 }
 
-function Board({ biz }) {
+function Board({ biz, cfg }) {
   const { ownerUid, branchId, role, uid } = biz;
-  const cfg = biz.type.booking;
   const navigate = useNavigate();
   const [date, setDate] = useState(today);
   const QKEY = `radi.bookingQueue.${ownerUid}.${branchId}`;
@@ -105,7 +112,11 @@ function Board({ biz }) {
     return () => window.removeEventListener('online', flush);
   }, [flush]);
 
-  const all = useMemo(() => overlay(saved, pending), [saved, pending]);
+  // Each tab shows its own bookings. One saved under a type no longer ticked falls into the first tab.
+  const all = useMemo(() => {
+    const modes = biz.type.bookings.map((c) => c.mode);
+    return overlay(saved, pending).filter((b) => (modes.includes(b.mode) ? b.mode : modes[0]) === cfg.mode);
+  }, [saved, pending, cfg.mode, biz.type]);
   const rows = useMemo(() => onDate(all, date), [all, date]);
   const waiting = useMemo(() => queueOf(rows), [rows]);
   const tickets = useMemo(() => (cfg.kitchen ? buildKitchenTickets(rows, branchId) : []), [rows, branchId, cfg.kitchen]);

@@ -259,13 +259,13 @@ export default function POS({ biz, branchId = biz.branchId || 'main' }) {
     // qty is always in the item's base unit (that is what stock is kept in); unit/unitQty keep what was actually sold ("2 sack")
     const sale = { saleId: crypto.randomUUID(), branchId, soldAt, total, cashierName: biz.userName || '', ...(booking && { bookingId: booking.id }),
       subtotal: priced.subtotal, discount: discountTotal, ...(discountTotal > 0 && { discountReason: reason }),
-      lines: priced.rows.map((r) => ({ productId: r.l.id, qty: r.pr.baseQty, unit: r.pr.unit, unitQty: r.l.qty, factor: r.pr.factor, unitPrice: r.pr.unitPrice, discount: r.discount, gross: r.gross })),
+      lines: priced.rows.map((r) => ({ productId: r.l.id, qty: r.pr.baseQty, unit: r.pr.unit, unitQty: r.l.qty, factor: r.pr.factor, unitPrice: r.pr.unitPrice, discount: r.discount, gross: r.gross, ...(r.l.serial?.trim() && { serial: r.l.serial.trim() }) })),
       // nothing paid today = no tender; a part payment is one tender for the amount paid
       tenders: [...depositTenders.map((x) => ({ ...x, received: x.amount, soldAt, deposit: true })),
         ...(splitting ? parts.filter((x) => Number(x.amount) > 0).map((x) => ({ method: x.method, amount: Number(x.amount), received: Number(x.amount), soldAt, ...(x.payer && { payer: x.payer }) }))
           : applied > 0 ? [{ method, amount: applied, received: paid, soldAt }] : [])],
       // kept with the queued sale so a receipt can be printed while offline
-      receipt: priced.rows.map((r) => ({ name: r.l.name, qty: r.pr.baseQty, unitQty: r.l.qty, unit: r.pr.unit, unitPrice: r.pr.unitPrice, discount: r.discount, gross: r.gross, taxCategory: r.l.taxCategory })),
+      receipt: priced.rows.map((r) => ({ name: r.l.name, qty: r.pr.baseQty, unitQty: r.l.qty, unit: r.pr.unit, unitPrice: r.pr.unitPrice, discount: r.discount, gross: r.gross, taxCategory: r.l.taxCategory, ...(r.l.serial?.trim() && { serial: r.l.serial.trim() }) })),
       ...(credit && { credit: true, dueDate: due, customer: { id: customer.id, name: customer.name, phone: customer.phone || '' } }) };
     setLast(toReceipt(sale.saleId, { ...sale, lines: sale.receipt })); setReceived('');
     setFailed('');
@@ -331,6 +331,7 @@ export default function POS({ biz, branchId = biz.branchId || 'main' }) {
                 <button type="button" aria-expanded={openLine === l.key} onClick={() => setOpenLine(openLine === l.key ? null : l.key)} className="text-xs font-bold text-radi-orange underline">{r.own > 0 ? `Discount −${r.own.toLocaleString()}` : 'Discount'}</button>
               </span>
             </div>
+            {biz.type?.serials && !l.isService && <input aria-label={`Serial or IMEI for ${l.name}`} placeholder="Serial / IMEI (optional)" maxLength={200} value={l.serial || ''} onChange={(e) => setCart((c) => c.map((x) => x.key === l.key ? { ...x, serial: e.target.value } : x))} className="w-full rounded-lg border border-white/30 bg-transparent px-2 py-1 text-xs" />}
             {openLine === l.key && <DiscountInput label="Discount on this item" base={r.gross0} value={l.disc} onChange={(d) => setDisc(l.key, d)} />}
           </li>); })}</ul>
         {suggestions.length > 0 && (

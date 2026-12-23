@@ -75,7 +75,7 @@ export default function Dashboard() {
         <Card label="Low stock" value={low.length} sub="at or below reorder level" />
       </div>
       {!biz.isPro && <Link to="/profile" className="block rounded-3xl bg-radi-orange p-4 text-sm font-black text-white shadow-orange">Go Pro: unlimited items, Excel import and EFRIS. See Silver, Gold and Platinum →</Link>}
-      {biz.sector === 'service' && biz.can('sell') && <Link to="/bookings" className="block rounded-3xl bg-white p-4 text-sm font-black shadow-premium">📅 {biz.type.booking.title} →</Link>}
+      {biz.sector === 'service' && biz.can('sell') && <Link to="/bookings" className="block rounded-3xl bg-white p-4 text-sm font-black shadow-premium">📅 {biz.type.bookings.map((b) => b.title).join(' · ')} →</Link>}
       {biz.isPro && biz.can('manage_inventory') && <Link to="/inventory" state={{ tab: 'smart' }} className="block rounded-3xl bg-white p-4 text-sm font-black shadow-premium">💡 Insights: what to restock, what is at risk →</Link>}
       <SalesTrend owner={o} />
       <History owner={o} />

@@ -21,7 +21,7 @@ export function registerAdminRoutes(app, { db, authAdmin, onActivated }) {
     const snap = await db.collection('users').orderBy('createdAt', 'desc').limit(1000).get();
     return { users: snap.docs.map((d) => { const u = d.data(); return {
       id: d.id, fullName: u.fullName, businessName: u.businessName, email: u.email, phone: u.phone, address: u.address,
-      businessType: u.businessType, tin: u.tin, plan: u.plan || 'free', tier: u.tier || null, planStatus: u.planStatus,
+      businessType: u.businessType, businessTypes: u.businessTypes, tin: u.tin, plan: u.plan || 'free', tier: u.tier || null, planStatus: u.planStatus,
       planExpiresAt: ms(u.planExpiresAt), suspended: !!u.suspended, createdAt: ms(u.createdAt) }; }) };
   }));
 

@@ -146,6 +146,7 @@ function addLines(add, r) {
   r.lines.forEach((l) => {
     const off = Math.round(Number(l.discount) || 0);
     add(`${l.name} (${describeQty(l)} x ${Number(l.unitPrice).toLocaleString()})`, money(Number(l.gross) + off));
+    if (l.serial) add(`  S/N: ${l.serial}`, '');
     if (off > 0) add('  Discount', `-${money(off)}`);
   });
   if (r.discount > 0) {
@@ -242,7 +243,7 @@ export function downloadInvoicePdf(r, shop) {
     rows: [
       ...r.lines.flatMap((l) => {
         const off = Math.round(Number(l.discount) || 0);
-        return [[l.name, describeQty(l), n(l.unitPrice), n(Number(l.gross) + off)], ...(off > 0 ? [['\u00a0\u00a0Discount', '\u00a0', '\u00a0', `-${n(off)}`]] : [])];
+        return [[l.serial ? `${l.name} (S/N: ${l.serial})` : l.name, describeQty(l), n(l.unitPrice), n(Number(l.gross) + off)], ...(off > 0 ? [['\u00a0\u00a0Discount', '\u00a0', '\u00a0', `-${n(off)}`]] : [])];
       }),
       ...(r.discount > 0 ? [['Subtotal', '\u00a0', '\u00a0', n(r.total + r.discount)], [`Discount${r.discountReason ? ` (${r.discountReason})` : ''}`, '\u00a0', '\u00a0', `-${n(r.discount)}`]] : []),
       ['TOTAL', '\u00a0', '\u00a0', n(r.total)],
@@ -261,7 +262,7 @@ export function whatsappLink(r, shop) {
   const text = [
     `${shop}, ${r.credit ? 'invoice' : 'receipt'} ${num(r)}`,
     r.servedBy && `Served by: ${r.servedBy}`,
-    ...r.lines.map((l) => `${describeQty(l)} x ${l.name}: ${money(l.gross)}`),
+    ...r.lines.map((l) => `${describeQty(l)} x ${l.name}${l.serial ? ` (S/N: ${l.serial})` : ''}: ${money(l.gross)}`),
     r.discount > 0 && `Discount: ${money(r.discount)}`,
     `Total: ${money(r.total)}`,
     r.paid > 0 && `Paid: ${money(r.paid)}`,

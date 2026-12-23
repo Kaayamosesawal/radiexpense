@@ -3,7 +3,8 @@ import { Navigate, useLocation } from 'react-router-dom';
 import { LogIn, LogOut } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth.jsx';
 import { authMessage, lockRemainingMs, login, logout, register, createProfile, resendVerification, resetPassword } from '../firebase/accounts.js';
-import { SECTORS, typesIn } from '../../shared/tiers.js';
+import { SECTORS } from '../../shared/tiers.js';
+import BusinessPicker from '../components/BusinessPicker.jsx';
 import { Alert, Field, btn, inputCls } from '../components/ui.jsx';
 import TermsViewer from '../components/Terms.jsx';
 import { TERMS_VERSION } from '../config/terms.js';
@@ -59,7 +60,7 @@ function LoginForm() {
     </form>);
 }
 
-const EMPTY = { fullName: '', businessName: '', businessType: '', phone: '', address: '', district: '', tin: '', brn: '' };
+const EMPTY = { fullName: '', businessName: '', phone: '', address: '', district: '', tin: '', brn: '' };
 
 // existingUser: a login whose profile was never saved finishes registration here
 function RegisterForm({ existingUser, onSubmitting }) {
@@ -68,13 +69,14 @@ function RegisterForm({ existingUser, onSubmitting }) {
   const [agree, setAgree] = useState(false); const [error, setError] = useState(''); const [busy, setBusy] = useState(false);
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
   const [sector, setSector] = useState('');
-  const chooseSector = (k) => { setSector(k); setForm((f) => ({ ...f, businessType: '' })); };
+  const [types, setTypes] = useState([]);
+  const chooseSector = (k) => { setSector(k); setTypes([]); };
 
   const submit = async (e) => {
     e.preventDefault();
     let problem = '';
     if (!sector) problem = 'Choose whether you deal in physical goods or provide services.';
-    else if (!form.businessType) problem = 'Choose your business type.';
+    else if (!types.length) problem = 'Tick at least one kind of business you deal in.';
     else if (form.fullName.trim().length < 3) problem = 'Enter your full name.';
     else if (form.businessName.trim().length < 2) problem = 'Enter your business name.';
     else if (!phoneOk(form.phone)) problem = 'Enter a valid Ugandan phone number (e.g. 0772 123456).';
@@ -89,6 +91,7 @@ function RegisterForm({ existingUser, onSubmitting }) {
     setBusy(true); onSubmitting(true);
     const profile = Object.fromEntries(Object.entries(form).map(([k, v]) => [k, v.trim()]));
     profile.brn = profile.brn.toUpperCase();
+    profile.businessType = types[0]; profile.businessTypes = types;
     profile.termsAcceptedAt = Date.now(); profile.termsVersion = TERMS_VERSION;
     try { existingUser ? await createProfile(existingUser, { ...profile, email: existingUser.email }) : await register(email, password, profile); }
     catch (err) { setError(authMessage(err)); setBusy(false); onSubmitting(false); }
@@ -105,13 +108,10 @@ function RegisterForm({ existingUser, onSubmitting }) {
               <b>{s.label}</b><span className="mt-1 block text-xs text-gray-500">{s.hint}</span></label>))}
         </div>
       </fieldset>
+      <BusinessPicker key={sector} sector={sector} value={types} onChange={setTypes} />
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Your full name" required><input className={inputCls} autoComplete="name" value={form.fullName} onChange={set('fullName')} /></Field>
         <Field label="Business name" required><input className={inputCls} autoComplete="organization" value={form.businessName} onChange={set('businessName')} /></Field>
-        <Field label="Business type" required>
-          <select className={inputCls} value={form.businessType} onChange={set('businessType')} disabled={!sector}>
-            <option value="">{sector ? 'Choose…' : 'Pick “Register as” first'}</option>
-            {typesIn(sector).map(([k, t]) => <option key={k} value={k}>{t.label}</option>)}</select></Field>
         <Field label="Phone" required><input className={inputCls} type="tel" autoComplete="tel" placeholder="0772 123456" value={form.phone} onChange={set('phone')} /></Field>
         <Field label="Address / location"><input className={inputCls} value={form.address} onChange={set('address')} /></Field>
         <Field label="District"><input className={inputCls} value={form.district} onChange={set('district')} /></Field>

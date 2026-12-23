@@ -102,7 +102,7 @@ export default function InventoryPage() {
             {k === 'life' && biz.isPro && counts.out + counts.low + counts.expired + counts.soon > 0 && <span className="ml-1 rounded-full bg-radi-orange px-1.5 text-xs text-white">{counts.out + counts.low + counts.expired + counts.soon}</span>}</button>))}
       </div>
       <Alert kind={note.kind}>{note.text}</Alert><Alert>{biz.error || products.error}</Alert>
-      {showImport && <ImportInventory biz={biz} businessType={biz.owner?.businessType || 'retail'} onDone={() => setShowImport(false)} />}
+      {showImport && <ImportInventory biz={biz} businessType={biz.owner?.businessType || 'retail'} type={biz.type} onDone={() => setShowImport(false)} />}
       {tab === 'smart' && (biz.isPro ? <Insights biz={biz} products={products.items} stock={stock.items} />
         : <ProGate title="Smart insights" points={service
           ? ['Which supplies will run out, and how much to order', 'How many more of each service your supplies allow', 'Low-margin services and your busiest times']
@@ -150,7 +150,7 @@ export default function InventoryPage() {
           <form onSubmit={save} className="grid gap-3 sm:grid-cols-2">
             <Field label="Name" required className="sm:col-span-2"><input className={inputCls} required value={form.name} onChange={set('name')} /></Field>
             <Field label="Selling price (UGX, VAT-inclusive)" required><input className={inputCls} type="number" min="0" required value={form.price} onChange={set('price')} /></Field>
-            {form.isService && !type.booking?.nights && <Field label="Duration (minutes)"><input className={inputCls} type="number" min="0" value={form.minutes || ''} onChange={set('minutes')} /></Field>}
+            {form.isService && (!type.booking?.nights || type.bookings?.some((b) => !b.nights)) && <Field label="Duration (minutes)"><input className={inputCls} type="number" min="0" value={form.minutes || ''} onChange={set('minutes')} /></Field>}
             <Field label={form.isService ? 'Direct cost (UGX, optional)' : 'Cost price (UGX)'}><input className={inputCls} type="number" min="0" value={form.cost} onChange={set('cost')} /></Field>
             {!form.id && !form.isService && <Field label="Opening quantity"><input className={inputCls} type="number" min="0" value={form.openingQty} onChange={set('openingQty')} /></Field>}
             {!form.id && !form.isService && biz.isPro && <Field label="Batch no. (optional)"><input className={inputCls} value={form.batch} onChange={set('batch')} /></Field>}

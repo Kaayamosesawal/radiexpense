@@ -7,7 +7,7 @@ import { db } from '../firebase/config.js';
 import { useLive } from '../hooks/useLive.js';
 import { printPdf } from '../lib/pdf.js';
 import { METAL } from '../features/billing/Upgrade.jsx';
-import { BUSINESS_TYPES, TIERS } from '../../shared/tiers.js';
+import { TIERS, typeLabels } from '../../shared/tiers.js';
 import { Alert, Chip, Modal, btn, inputCls } from '../components/ui.jsx';
 
 const fmt = (ms) => (ms ? new Date(ms).toLocaleDateString('en-UG', { dateStyle: 'medium' }) : '—');
@@ -48,7 +48,7 @@ function Portal({ email }) {
       return {
         id, kind: link ? 'staff' : 'owner', role: link?.role || 'owner',
         fullName: u?.fullName || link?.name, email: u?.email || emails.get(id), phone: u?.phone, address: u?.address, district: u?.district, tin: u?.tin,
-        businessName: business.businessName, businessType: business.businessType, plan: business.plan || 'free', tier: business.tier || null,
+        businessName: business.businessName, businessType: business.businessType, businessTypes: business.businessTypes, plan: business.plan || 'free', tier: business.tier || null,
         planStatus: business.planStatus, planExpiresAt: toMs(business.planExpiresAt), suspended: !!business.suspended, createdAt: toMs(u?.createdAt || link?.createdAt),
       };
     }).sort((x, y) => (y.createdAt || 0) - (x.createdAt || 0));
@@ -146,7 +146,7 @@ function Portal({ email }) {
       {viewing && (
         <Modal title={viewing.businessName || viewing.fullName || viewing.email} onClose={() => setViewing(null)}>
           <dl className="grid gap-3 text-sm sm:grid-cols-2">
-            {[['Name', viewing.fullName], ['Email', viewing.email], ['Phone', viewing.phone], ['Business type', BUSINESS_TYPES[viewing.businessType]?.label],
+            {[['Name', viewing.fullName], ['Email', viewing.email], ['Phone', viewing.phone], ['Business types', typeLabels(viewing)],
               ['Address', viewing.address], ['District', viewing.district], ['TIN', viewing.tin],
               ['Plan', planName(viewing)], ['Expires', isPro(viewing) ? fmt(viewing.planExpiresAt) : ''], ['Registered', fmt(viewing.createdAt)], ['Status', viewing.suspended ? 'Suspended' : 'Active']].map(([l, v]) => (
               <div key={l}><dt className="text-xs text-gray-500">{l}</dt><dd className="break-words">{v || '—'}</dd></div>))}

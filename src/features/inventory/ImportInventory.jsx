@@ -5,8 +5,7 @@ import { toIsoDate } from '../../lib/inventoryAnalytics.js';
 import { BUSINESS_TYPES, IMPORT_COLUMNS, mapHeaders } from '../../../shared/tiers.js';
 import { cleanTiers, cleanUnits, parseTiersText, parseUnitsText } from '../../lib/pricing.js';
 
-export function downloadTemplate(businessType = 'retail') {
-  const bt = BUSINESS_TYPES[businessType];
+export function downloadTemplate(businessType = 'retail', bt = BUSINESS_TYPES[businessType]) {
   const head = [...IMPORT_COLUMNS.map((c) => c.aliases[0]), ...bt.fields];   // preset extras become custom fields
   const ws = XLSX.utils.aoa_to_sheet([head]);
   const help = XLSX.utils.aoa_to_sheet([
@@ -22,7 +21,7 @@ export function downloadTemplate(businessType = 'retail') {
 
 const LABEL = { name: 'Item name', sku: 'SKU', barcode: 'Barcode', category: 'Category', unit: 'Unit', price: 'Selling price', cost: 'Cost price', qty: 'Opening stock', reorderLevel: 'Reorder level', taxCategory: 'Tax', batch: 'Batch no.', expiry: 'Expiry date', kind: 'Service or product', units: 'Selling units', tiers: 'Wholesale prices' };
 
-export default function ImportInventory({ biz, businessType = 'retail', onDone }) {
+export default function ImportInventory({ biz, businessType = 'retail', type = BUSINESS_TYPES[businessType], onDone }) {
   const [rows, setRows] = useState([]); const [mapping, setMapping] = useState({}); const [sheet, setSheet] = useState('');
   const [busy, setBusy] = useState(false); const [result, setResult] = useState(null); const [error, setError] = useState('');
 
@@ -67,7 +66,7 @@ export default function ImportInventory({ biz, businessType = 'retail', onDone }
   async function submit() {
     setBusy(true); setError('');
     try {
-      const out = await importProducts(biz, { rows: clean(), mapping: final, defaultTax: BUSINESS_TYPES[businessType].defaultTax });
+      const out = await importProducts(biz, { rows: clean(), mapping: final, defaultTax: type.defaultTax });
       setResult(out); setRows([]); setMapping({}); onDone?.(out);
     } catch (x) { setError(x.message); } finally { setBusy(false); }
   }
@@ -76,7 +75,7 @@ export default function ImportInventory({ biz, businessType = 'retail', onDone }
     <div className="space-y-4 rounded-3xl bg-white p-5 shadow-premium">
       <div className="flex flex-wrap items-center gap-3">
         <input type="file" accept=".xlsx,.xls,.csv" onChange={onFile} className="text-sm" />
-        <button onClick={() => downloadTemplate(businessType)} className="text-sm font-bold text-radi-orange underline">Download {BUSINESS_TYPES[businessType].label} template</button>
+        <button onClick={() => downloadTemplate(businessType, type)} className="text-sm font-bold text-radi-orange underline">Download {BUSINESS_TYPES[businessType]?.label} template</button>
       </div>
       {rows.length > 0 && (<>
         <p className="text-sm text-gray-600"><b>{sheet}</b>: {rows.length} rows. Check how each column is used. We guessed from the headings; change any you like. “Custom field” keeps the column as your own extra column on every item.</p>

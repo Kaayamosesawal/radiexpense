@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { getAuth } from 'firebase/auth';
 import { X } from 'lucide-react';
-import { BUSINESS_TYPES, TIERS } from '../../../shared/tiers.js';
+import { TIERS, typeLabels } from '../../../shared/tiers.js';
 import { api } from '../../lib/business.js';
 import { Alert, Field, btn, inputCls } from '../../components/ui.jsx';
 
@@ -92,7 +92,7 @@ export default function SubscribeModal({ biz, onClose }) {
     setBusy(false);
   }
 
-  const details = [['Business', o.businessName], ['Business type', BUSINESS_TYPES[o.businessType]?.label], ['Owner', o.fullName], ['Email', o.email || getAuth().currentUser?.email],
+  const details = [['Business', o.businessName], ['Business types', typeLabels(o)], ['Owner', o.fullName], ['Email', o.email || getAuth().currentUser?.email],
     ['Phone', o.phone], ['Address', o.address], ['District', o.district], ['URA TIN', o.tin], ['BRN / ERN', o.brn]];
 
   const Lines = ({ rows }) => (

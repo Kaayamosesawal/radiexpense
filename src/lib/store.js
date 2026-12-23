@@ -193,7 +193,7 @@ export async function recordSale(biz, { bookingId = null, saleId, branchId = biz
       }
       const gross = list - discount, s = L.splitVat(gross, p.taxCategory);   // VAT is worked out on what the customer really pays
       net += s.net; vat += s.vat; total += gross; subtotal += list;
-      return { productId: p.id, name: p.name, ...(p.isService && { isService: true }), qty: l.qty, ...(unit && { unit, unitQty, factor }), unitPrice, discount, gross, net: s.net, vat: s.vat, taxCategory: p.taxCategory || 'standard', overridden };
+      return { productId: p.id, name: p.name, ...(p.isService && { isService: true }), qty: l.qty, ...(unit && { unit, unitQty, factor }), unitPrice, discount, gross, net: s.net, vat: s.vat, taxCategory: p.taxCategory || 'standard', overridden, ...(l.serial && { serial: String(l.serial).slice(0, 200) }) };
     });
 
     const writes = ids.map((pid, i) => {

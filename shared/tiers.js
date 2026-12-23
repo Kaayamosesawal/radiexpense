@@ -1,4 +1,4 @@
-// Shared by the React app (UI gating) and the Node server (real enforcement).
+ // Shared by the React app (UI gating) and the Node server (real enforcement).
 import { PLANS, planOf } from './plans.js';
 import { MAX_TEAM, MODULES, has } from './teamAccess.js';
 
@@ -87,38 +87,119 @@ export const isOwnerRole = (role) => role === 'owner';
 export const roleLabel = (role) => (Array.isArray(role) ? role.map((r) => MODULES[r]?.label || r).join(' + ') : String(role || ''));
 
 // ── Sectors and business-type presets ───────────────────────────────────────
-// Every account is either a physical goods dealer or a service provider. The sector is DERIVED from businessType
-// (nothing extra is stored), so existing accounts and database rules keep working.
+// Every account is either a physical goods dealer or a service provider. The sector is DERIVED from businessType (the main
+// type). `businessTypes` holds everything the business ticked.
 export const SECTORS = {
-  goods:   { label: 'Physical goods dealer', hint: 'Retail, wholesale, supermarket, pharmacy, drug shop' },
-  service: { label: 'Service provider',      hint: 'Hotel, lodge, salon, restaurant, café, clinic' },
+  goods:   { label: 'Physical goods dealer', hint: 'Shops, pharmacies, electronics, hardware, fashion, agro-vet' },
+  service: { label: 'Service provider',      hint: 'Salons, garages, hotels, food, delivery, IT solutions, clinics, schools' },
 };
 
 const PHARMA = { trackBatch: true, defaultTax: 'exempt', regulated: true, fields: ['genericName', 'strength', 'dosageForm', 'prescriptionOnly'] };
-const LODGING = { sector: 'service', trackBatch: false, defaultTax: 'standard', fields: ['roomType', 'capacity'],
+const LODGING = { trackBatch: false, defaultTax: 'standard', fields: ['roomType', 'capacity'],
   booking: { mode: 'hotel', title: 'Rooms & Stays', resource: 'Room', nights: true, needsService: true, service: 'Room / rate', charge: 'Add to room bill' } };
-const DINING = { sector: 'service', trackBatch: false, defaultTax: 'standard', recipes: true,
+const DINING = { trackBatch: false, defaultTax: 'standard', recipes: true,
   booking: { mode: 'restaurant', title: 'Tables & Orders', resource: 'Table', kitchen: true, service: 'Package (optional)', charge: 'Add to order' } };
 
+const booking = (mode, title, resource, extra = {}) => ({ mode, title, resource, service: 'Service', charge: 'Add service or product', ...extra });
+const SALON = booking('salon', 'Appointments', 'Stylist / chair', { needsService: true, rebook: true });
+const JOBS = booking('job', 'Job Cards', 'Technician / bay', { needsService: true, service: 'Service / labour', charge: 'Add part or labour' });
+const GENERAL = booking('general', 'Bookings & Orders', 'Staff / counter', { service: 'Service (optional)' });
+
+// A category is only a heading on the forms; a business ticks one or more types under one or more categories.
+export const CATEGORIES = {
+  care:      { sector: 'service', label: 'Personal care & wellness' },
+  auto:      { sector: 'service', label: 'Automotive & repair' },
+  stay:      { sector: 'service', label: 'Hospitality, travel & recreation' },
+  food:      { sector: 'service', label: 'Food & beverage service' },
+  logistics: { sector: 'service', label: 'Logistics, delivery & mobility' },
+  agency:    { sector: 'service', label: 'Document, utility & agency services' },
+  social:    { sector: 'service', label: 'Healthcare, education & non-profits' },
+  everyday:  { sector: 'goods', label: 'Everyday retail & FMCG' },
+  health:    { sector: 'goods', label: 'Pharmacy, health & beauty' },
+  electronics: { sector: 'goods', label: 'Electronics, phones & accessories' },
+  hardware:  { sector: 'goods', label: 'Hardware, construction & auto parts' },
+  fashion:   { sector: 'goods', label: 'Fashion, footwear & home goods' },
+  agro:      { sector: 'goods', label: 'Agro-vet & farm supplies' },
+  specialty: { sector: 'goods', label: 'Fuel, gas & specialty retail' },
+};
+
+const types = (category, base, list) => Object.fromEntries(Object.entries(list).map(([key, v]) => {
+  const { label, ...extra } = typeof v === 'string' ? { label: v } : v;
+  return [key, { label, category, sector: CATEGORIES[category].sector, trackBatch: false, defaultTax: 'standard', fields: [], ...base, ...extra }];
+}));
+const SERIAL = { serials: true, fields: ['brand', 'model', 'warranty'] };
+
+// Existing keys (retail, salon, clinic …) are unchanged so saved accounts keep working.
 export const BUSINESS_TYPES = {
-  retail:      { label: 'Retail shop',    sector: 'goods', trackBatch: false, defaultTax: 'standard', fields: ['brand', 'size', 'color'] },
-  wholesale:   { label: 'Wholesale shop', sector: 'goods', trackBatch: false, defaultTax: 'standard', fields: ['brand'], uom: true, wholesale: true },
-  supermarket: { label: 'Supermarket',    sector: 'goods', trackBatch: true,  defaultTax: 'standard', fields: ['brand', 'aisle', 'weighed'] },
-  pharmacy:    { label: 'Pharmacy',       sector: 'goods', ...PHARMA },
-  drugshop:    { label: 'Drug shop',      sector: 'goods', ...PHARMA },
-  hotel:       { label: 'Hotel', ...LODGING },
-  lodge:       { label: 'Lodge', ...LODGING },
-  salon:       { label: 'Salon / barbershop', sector: 'service', trackBatch: false, defaultTax: 'standard', fields: ['menuCategory'],
-    booking: { mode: 'salon', title: 'Appointments', resource: 'Stylist / chair', needsService: true, service: 'Service', charge: 'Add service or product', rebook: true } },
-  restaurant:  { label: 'Restaurant', ...DINING, fields: ['menuCategory', 'prepStation'] },
-  cafe:        { label: 'Café',       ...DINING, fields: ['menuCategory', 'size'] },
-  clinic:      { label: 'Clinic',     sector: 'service', trackBatch: true, defaultTax: 'exempt', fields: ['menuCategory'],
-    booking: { mode: 'clinic', title: 'Patient Appointments', resource: 'Clinician / room', claims: true, needsService: true, service: 'Service', charge: 'Add to patient bill', rebook: true } },
+  ...types('everyday', { fields: ['brand'] }, {
+    retail: { label: 'Retail / provisions shop', fields: ['brand', 'size', 'color'] },
+    wholesale: { label: 'Wholesale shop', uom: true, wholesale: true },
+    supermarket: { label: 'Supermarket', trackBatch: true, fields: ['brand', 'aisle', 'weighed'] },
+    minimart: { label: 'Mini-mart / convenience store', trackBatch: true },
+    kiosk: 'Kiosk', butchery: { label: 'Butchery', fields: ['weighed'] }, produce: { label: 'Produce stall', fields: ['weighed'] },
+  }),
+  ...types('health', {}, {
+    pharmacy: { label: 'Pharmacy', ...PHARMA }, drugshop: { label: 'Drug shop', ...PHARMA },
+    cosmetics: { label: 'Cosmetics store', trackBatch: true, fields: ['brand', 'shade'] },
+    babycare: { label: 'Baby-care shop', trackBatch: true, fields: ['brand', 'size'] },
+  }),
+  ...types('electronics', SERIAL, { phones: 'Phone shop', computers: 'Computer dealer', solar: 'Solar / inverter vendor', appliances: 'Appliance store' }),
+  ...types('hardware', { uom: true, wholesale: true, fields: ['brand', 'size'] }, {
+    hardware: 'Hardware store', electricals: 'Plumbing / electrical supplier', paint: { label: 'Paint shop', fields: ['brand', 'color'] },
+    spareparts: { label: 'Spare-parts dealer', fields: ['brand', 'partNumber', 'vehicleModel'] },
+  }),
+  ...types('fashion', { fields: ['brand', 'size', 'color'] }, {
+    clothing: 'Clothing boutique', shoes: 'Shoe store', fabric: 'Fabric / textile shop', furniture: 'Furniture / home-decor showroom',
+  }),
+  ...types('agro', { trackBatch: true, fields: ['brand'] }, { agroinput: 'Agro-input shop', animalfeed: 'Animal-feed dealer', seeds: 'Seed / fertilizer distributor' }),
+  ...types('specialty', { fields: ['brand'] }, { lpg: 'LPG / gas depot', liquor: 'Liquor / wine shop', bookstore: 'Bookstore', stationery: 'Stationery store', giftshop: 'Gift shop' }),
+
+  ...types('care', { booking: SALON, fields: ['menuCategory'] }, {
+    salon: 'Hair & beauty salon', barbershop: 'Barbershop', nails: 'Nail parlour', spa: 'Spa', fitness: 'Fitness centre / gym',
+  }),
+  ...types('auto', { booking: JOBS, fields: ['menuCategory'] }, {
+    garage: 'Auto garage', carwash: 'Car wash', repairshop: { label: 'Phone / laptop / electronics repair', serials: true },
+  }),
+  ...types('stay', { booking: GENERAL, fields: ['menuCategory'] }, {
+    hotel: { label: 'Hotel', ...LODGING }, lodge: { label: 'Lodge', ...LODGING }, guesthouse: { label: 'Guesthouse', ...LODGING },
+    attraction: 'Tourist attraction', eventvenue: 'Event venue', recreation: 'Recreation centre', travelagency: 'Travel agency', carrental: 'Car rental',
+  }),
+  ...types('food', { ...DINING, fields: ['menuCategory', 'prepStation'] }, {
+    restaurant: 'Restaurant', cafe: { label: 'Café', fields: ['menuCategory', 'size'] }, bar: 'Bar', nightclub: 'Nightclub',
+    bakery: { label: 'Bakery', trackBatch: true }, foodtruck: 'Food truck', quickservice: 'Quick-service spot',
+  }),
+  ...types('logistics', { booking: { ...JOBS, mode: 'delivery', title: 'Deliveries & Trips', resource: 'Rider / vehicle', needsService: false } }, {
+    courier: 'Delivery courier / express shipping', parcelpoint: 'Parcel pick-up / drop-off point', transport: 'Transport / bus operator',
+  }),
+  ...types('agency', { booking: GENERAL }, { itsolutions: 'IT Services', photostudio: 'Passport photo stand', agencybanking: 'Bill payments / airtime / agency banking' }),
+  ...types('social', { booking: GENERAL }, {
+    clinic: { label: 'Clinic', trackBatch: true, defaultTax: 'exempt', fields: ['menuCategory'],
+      booking: { mode: 'clinic', title: 'Patient Appointments', resource: 'Clinician / room', claims: true, needsService: true, service: 'Service', charge: 'Add to patient bill', rebook: true } },
+    healthstore: { label: 'Health store', trackBatch: true }, school: 'School', charity: 'Charity / ticketed events',
+  }),
 };
 
 export const typeOf = (key) => BUSINESS_TYPES[key] || BUSINESS_TYPES.retail;
 export const sectorOf = (key) => typeOf(key).sector;
-export const typesIn = (sector) => Object.entries(BUSINESS_TYPES).filter(([, t]) => t.sector === sector);
+export const typesIn = (category) => Object.entries(BUSINESS_TYPES).filter(([, t]) => t.category === category);
+export const categoriesIn = (sector) => Object.entries(CATEGORIES).filter(([, c]) => c.sector === sector);
+
+/** Every type a business ticked, main one (`businessType`) first. Older accounts only have `businessType`. */
+export function keysOf(doc) {
+  const main = BUSINESS_TYPES[doc?.businessType] ? doc.businessType : 'retail';
+  const rest = Array.isArray(doc?.businessTypes) ? doc.businessTypes : [];
+  return [...new Set([main, ...rest.filter((k) => has(BUSINESS_TYPES, k) && sectorOf(k) === sectorOf(main))])];
+}
+export const typeLabels = (doc) => (doc?.businessType ? keysOf(doc).map((k) => BUSINESS_TYPES[k].label).join(', ') : '');
+
+/** One combined preset: features are added together; the main type decides tax default and the first booking tab. */
+export function profileOf(doc) {
+  const list = keysOf(doc).map((k) => BUSINESS_TYPES[k]);
+  const any = (f) => list.some((t) => t[f]);
+  const bookings = [...new Map(list.filter((t) => t.booking).map((t) => [t.booking.mode, t.booking])).values()];
+  return { ...list[0], trackBatch: any('trackBatch'), regulated: any('regulated'), wholesale: any('wholesale'), uom: any('uom'),
+    recipes: any('recipes'), serials: any('serials'), fields: [...new Set(list.flatMap((t) => t.fields))], booking: bookings[0], bookings };
+}
 
 // ── Excel import: canonical columns + header aliases ────────────────────────
 export const IMPORT_COLUMNS = [
