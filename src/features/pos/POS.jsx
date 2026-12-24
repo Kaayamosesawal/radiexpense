@@ -71,7 +71,7 @@ export default function POS({ biz, branchId = biz.branchId || 'main' }) {
 
   // Favourites and held carts stay on this device
   const FKEY = `radi.favs.${biz.ownerUid}`, HKEY = `radi.heldCarts.${biz.ownerUid}.${branchId}`;
-  const [favs, setFavs] = useState(() => load(FKEY)); const [held, setHeld] = useState(() => load(HKEY)); const [tab, setTab] = useState(() => (load(FKEY).length ? '★' : 'All'));   // never open on an empty menu
+  const [favs, setFavs] = useState(() => load(FKEY)); const [held, setHeld] = useState(() => load(HKEY)); const [tab, setTab] = useState(null);   // the menu stays hidden until a category is tapped or something is searched
   const [split, setSplit] = useState(null); const [calc, setCalc] = useState(false);
   const [guests, setGuests] = useState(null);
   useEffect(() => { if (!cart.length) setGuests(null); }, [cart.length]);
@@ -123,7 +123,7 @@ export default function POS({ biz, branchId = biz.branchId || 'main' }) {
   const hits = useMemo(() => {
     const s = q.trim().toLowerCase();
     if (s) return products.filter((p) => matches(p, s)).slice(0, 8);
-    return products.filter((p) => (tab === 'All' || (tab === '★' ? favs.includes(p.id) : menuGroup(p) === tab)));
+    return products.filter((p) => tab && (tab === 'All' || (tab === '★' ? favs.includes(p.id) : menuGroup(p) === tab)));
   }, [q, products, tab, favs]);
   const categories = useMemo(() => [...new Set(products.map(menuGroup).filter((c) => c && c !== 'All'))].sort(), [products]);
   // Price every cart line: unit price (retail or wholesale tier) x qty, less the line discount, then a share of the bill discount.
@@ -257,7 +257,7 @@ export default function POS({ biz, branchId = biz.branchId || 'main' }) {
     setLast(toReceipt(sale.saleId, { ...sale, lines: sale.receipt })); setReceived('');
     setFailed('');
     saveQ([...loadQ(), sale]); setPending(loadQ().length);
-    emptyCart(); setMsg(credit ? 'Invoice recorded ✓' : 'Sale recorded ✓');           // never wait on the network (or URA) at the counter
+    setTab(null); emptyCart(); setMsg(credit ? 'Invoice recorded ✓' : 'Sale recorded ✓');           // never wait on the network (or URA) at the counter
     setSplit(null); setGuests(null); setTerms('now'); setCustomer(null); setDue(dayPlus(7)); setReason(DISCOUNT_REASONS[0]);
     flush(); setTimeout(() => setMsg(''), 2500);
   }
@@ -275,7 +275,7 @@ export default function POS({ biz, branchId = biz.branchId || 'main' }) {
         {scanning && <CameraScanner onScan={onCode} />}
         {scanNote && <p className="mt-2 text-sm font-bold">{scanNote}</p>}
         {!q && <div className="mt-2 flex flex-wrap gap-2">{['All', '★', ...categories].map((c) => (
-          <button key={c} type="button" aria-pressed={tab === c} onClick={() => setTab(c)} className={`rounded-xl border-2 border-orange-200 px-3 py-2 text-sm font-bold ${tab === c ? 'bg-orange-100' : ''}`}>{c === '★' ? '★ Favourites' : c}</button>))}</div>}
+          <button key={c} type="button" aria-pressed={tab === c} aria-expanded={tab === c} onClick={() => setTab(tab === c ? null : c)} className={`rounded-xl border-2 border-orange-200 px-3 py-2 text-sm font-bold ${tab === c ? 'bg-orange-100' : ''}`}>{c === '★' ? '★ Favourites' : c}</button>))}</div>}
         <ul className="mt-3 divide-y">{hits.map((p) => (
           <li key={p.id}>
             <button type="button" aria-pressed={favs.includes(p.id)} aria-label={`Favourite ${p.name}`} onClick={() => toggleFav(p.id)} className="float-left p-3">{favs.includes(p.id) ? '★' : '☆'}</button>
@@ -283,6 +283,8 @@ export default function POS({ biz, branchId = biz.branchId || 'main' }) {
             {sellUnits(p).length > 1 && <div className="flex flex-wrap gap-2 px-3 pb-2">{sellUnits(p).filter((u) => !u.base).map((u) => (
               <button key={u.name} type="button" onClick={() => add(p, u.name)} className="rounded-xl border-2 border-orange-200 px-3 py-1 text-xs font-bold hover:bg-orange-50">+ {u.name} · UGX {priceFor(p, u.name, 1).unitPrice.toLocaleString()}</button>))}</div>}
           </li>))}</ul>
+        {q.trim() && !hits.length && <p className="p-3 text-sm text-gray-500">No item found.</p>}
+        {!q && tab && !hits.length && <p className="p-3 text-sm text-gray-500">Nothing in this category yet.</p>}
       </section>
       <aside className="rounded-3xl bg-radi-dark p-4 text-white">
         <div className="flex justify-between text-xs"><b>Cart</b><span className={pending ? 'text-radi-orange font-bold' : 'opacity-60'}>{pending ? `${pending} waiting to sync` : navigator.onLine ? 'Online' : 'Offline'}</span></div>

@@ -3,124 +3,451 @@ service cloud.firestore {
   match /databases/{database}/documents {
 
     function isSignedIn() { return request.auth != null; }
-    function isStaff() { return exists(/databases/$(database)/documents/staffLinks/$(request.auth.uid)); }
+    // Platform admins: a document at admins/{uid}, created by hand in the Firebase console.
+    function isAdmin() { return isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)); }
+    // One login can own a business AND work for another, so every check is about the business that owns the
+    // document being accessed (bid), never about "the" business of the signed-in person.
+    function hasLink() { return exists(/databases/$(database)/documents/staffLinks/$(request.auth.uid)); }
     function link() { return get(/databases/$(database)/documents/staffLinks/$(request.auth.uid)).data; }
-    // Owner uid for the signed-in person: themselves, or the owner they work for.
-    function myBusinessUid() { return isStaff() ? link().ownerUid : request.auth.uid; }
-    function myRole() { return isStaff() ? link().role.lower() : 'owner'; }
-    function hasRole(roles) { return myRole() in roles; }
-    function canSeeFinance() { return hasRole(['owner', 'manager', 'accountant']); }
+    function bid() { return request.method in ['get', 'list'] ? resource.data.uid : request.resource.data.uid; }
+    function member(b) { return b == request.auth.uid || (hasLink() && link().ownerUid == b); }
+    function isStaff() { return bid() != request.auth.uid; }   // acting in someone else's business
+    function isOwner() { return !isStaff(); }
 
-    function ownerDoc() { return get(/databases/$(database)/documents/users/$(myBusinessUid())).data; }
-    function isPro() {
-      return ownerDoc().get('plan', 'free') == 'pro' && ownerDoc().get('planStatus', '') == 'active'
-        && ownerDoc().planExpiresAt + duration.value(3, 'd') > request.time;   // 3 = GRACE_DAYS
+    // Team accounts: staffLinks/{uid}.roles holds 'pos', 'inventory', 'books'. Older records have one `role` string.
+    function legacyRole() { return link().get('role', '').lower(); }
+    function legacyHas(m) {
+      return (m == 'pos' && legacyRole() in ['manager', 'cashier'])
+        || (m == 'inventory' && legacyRole() in ['manager', 'storekeeper'])
+        || (m == 'books' && legacyRole() in ['manager', 'accountant']);
     }
-    // Every business write needs: not suspended, and (for owners) a verified email.
-    function canWrite() {
-      return isSignedIn() && ownerDoc().get('suspended', false) != true
-        && (isStaff() || request.auth.token.email_verified == true);
+    function hasModIn(b, m) { return b == request.auth.uid || (member(b) && (m in link().get('roles', []) || legacyHas(m))); }
+    function hasMod(m) { return hasModIn(bid(), m); }
+    function canPos() { return hasMod('pos'); }
+    function canInventory() { return hasMod('inventory'); }
+    function canSeeFinance() { return hasMod('books'); }
+    function canWriteBooks() { return hasMod('books'); }
+    function canOverridePrice() { return isOwner() || legacyRole() == 'manager'; }
+
+    // ── Plan (keep in step with shared/plans.js) ───────────────────────────
+    function ownerDocOf(b) { return get(/databases/$(database)/documents/users/$(b)).data; }
+    function ownerDoc() { return ownerDocOf(bid()); }
+    // Any paid plan (Silver and up) that has not expired.
+    function proFor(b) {
+      return ownerDocOf(b).get('plan', 'free') == 'pro' && ownerDocOf(b).get('planStatus', '') == 'active'
+        && ownerDocOf(b).planExpiresAt + duration.value(3, 'd') > request.time;   // 3 = GRACE_DAYS
     }
-    function mine() { return isSignedIn() && resource.data.uid == myBusinessUid(); }
+    function isPro() { return proFor(bid()); }
+    function tierIn(list) { return isPro() && ownerDoc().get('tier', 'silver') in list; }
+    function efrisPlan() { return tierIn(['gold', 'platinum']); }
+    // Profile documents have no uid field, so the plan is looked up by the document id.
+    function efrisPlanOwn(b) { return proFor(b) && ownerDocOf(b).get('tier', 'silver') in ['gold', 'platinum']; }
+    // Branch ids are fixed slots (owner_1 to owner_3), so the plan limit holds: Gold 1 extra, Platinum 3.
+    function extraSlots() {
+      return ownerDoc().get('extraBranchesUntil', timestamp.date(2000, 1, 1)) > request.time ? ownerDoc().get('extraBranches', 0) : 0;
+    }
+    function slotIds() {
+      let u = bid();
+      return [u + '_1', u + '_2', u + '_3', u + '_4', u + '_5', u + '_6'];
+    }
+    function planAllows(b) {
+      return b == 'main' || (tierIn(['gold', 'platinum'])
+        && b in slotIds()[0:(ownerDoc().get('tier', '') == 'platinum' ? 3 : 1) + extraSlots()]);
+    }
+    function assignment() { return /databases/$(database)/documents/branchStaff/$(request.auth.uid); }
+    function assigned() {
+      return exists(assignment()) && get(assignment()).data.uid == bid() ? get(assignment()).data.branchId : 'main';
+    }
+    // Staff work only at their assigned location (head office if the plan no longer covers it). The owner can use any.
+    function atBranch(b) { return isStaff() ? b == (planAllows(assigned()) ? assigned() : 'main') : planAllows(b); }
+    function branchOk() { return atBranch(request.resource.data.get('branchId', 'main')); }
+
+    // Not suspended; owners need a verified email; team accounts work only while the business is on a paid plan.
+    function canWriteFor(b) {
+      return isSignedIn() && member(b) && ownerDocOf(b).get('suspended', false) != true
+        && (b == request.auth.uid ? request.auth.token.email_verified == true : proFor(b));
+    }
+    function mine() { return isSignedIn() && member(resource.data.uid); }
     // A transaction must be able to "get" a document that doesn't exist yet.
-    function mineOrMissing() { return isSignedIn() && (resource == null || resource.data.uid == myBusinessUid()); }
-    function newIsMine() { return canWrite() && request.resource.data.uid == myBusinessUid(); }
-    function staysMine() { return mine() && newIsMine(); }
+    function mineOrMissing() { return isSignedIn() && (resource == null || member(resource.data.uid)); }
+    function newIsMine() { return canWriteFor(request.resource.data.uid); }
+    // A record can never be moved from one business to another.
+    function staysMine() { return mine() && newIsMine() && request.resource.data.uid == resource.data.uid; }
     function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
+
+    // ── Business types (keep in step with BUSINESS_TYPES in shared/tiers.js) ──
+    function goodsTypes() {
+      return ['retail', 'wholesale', 'supermarket', 'minimart', 'kiosk', 'butchery', 'produce', 'pharmacy', 'drugshop', 'cosmetics', 'babycare', 'phones', 'computers', 'solar', 'appliances', 'hardware', 'electricals', 'paint', 'spareparts', 'clothing', 'shoes', 'fabric', 'furniture', 'agroinput', 'animalfeed', 'seeds', 'lpg', 'liquor', 'bookstore', 'stationery', 'giftshop'];
+    }
+    function serviceTypes() {
+      return ['salon', 'barbershop', 'nails', 'spa', 'fitness', 'garage', 'carwash', 'repairshop', 'hotel', 'lodge', 'guesthouse', 'attraction', 'eventvenue', 'recreation', 'travelagency', 'carrental', 'restaurant', 'cafe', 'bar', 'nightclub', 'bakery', 'foodtruck', 'quickservice', 'courier', 'parcelpoint', 'transport', 'itsolutions', 'photostudio', 'agencybanking', 'clinic', 'healthstore', 'school', 'charity'];
+    }
+    // businessType is the main type. businessTypes (if present) holds every tick, main one first,
+    // and all of them must be on the same side: goods or services.
+    function validBusiness() {
+      let d = request.resource.data;
+      let main = d.get('businessType', '');
+      let all = d.get('businessTypes', [main]);
+      return all is list && all.size() >= 1 && all.size() <= 40
+        && all[0] == main
+        && (goodsTypes().hasAll(all) || serviceTypes().hasAll(all));
+    }
 
     // ── Profiles & access ──────────────────────────────────────────────────
     // Plan, tier and expiry are written ONLY by server.js (Admin SDK) after a payment.
     function billingFields() {
       return ['plan', 'planStatus', 'tier', 'planExpiresAt', 'billingCycle', 'paidAt', 'downgradedAt',
-              'expiryReminderSentFor', 'suspended', 'isAdmin', 'role', 'ownerUid', 'allowOversell'];
+              'expiryReminderSentFor', 'suspended', 'isAdmin', 'role', 'ownerUid', 'allowOversell', 'extraBranches', 'extraBranchesUntil'];
+    }
+    function validTaxFlags() {
+      return !changed().hasAny(['vatRegistered', 'efrisSector'])
+        || (request.resource.data.vatRegistered is bool && request.resource.data.efrisSector is bool);
     }
     match /users/{userId} {
-      allow read: if isSignedIn() && (request.auth.uid == userId || myBusinessUid() == userId);
+      allow read: if isSignedIn() && (request.auth.uid == userId || member(userId));
+      // A team member may also open their own business on the same login.
       allow create: if isSignedIn() && request.auth.uid == userId
         && request.resource.data.plan == 'free' && request.resource.data.planStatus == 'free'
-        && !request.resource.data.keys().hasAny(['tier', 'planExpiresAt', 'billingCycle', 'paidAt', 'suspended', 'isAdmin', 'role', 'ownerUid', 'efris']);
+        && !request.resource.data.keys().hasAny(['tier', 'planExpiresAt', 'billingCycle', 'paidAt', 'suspended', 'isAdmin', 'role', 'ownerUid', 'efris', 'extraBranches', 'extraBranchesUntil'])
+        && validBusiness();
+      // Business types are checked only when edited, so older profiles can still change everything else.
       allow update: if isSignedIn() && request.auth.uid == userId
         && !changed().hasAny(billingFields())
-        && (!changed().hasAny(['efris']) || isPro());
+        && (!changed().hasAny(['efris']) || efrisPlanOwn(userId))
+        && (!changed().hasAny(['businessType', 'businessTypes']) || validBusiness())
+        && validTaxFlags();
+
+      allow read: if isAdmin();
+      allow update: if isAdmin() && changed().hasOnly(['plan', 'planStatus', 'tier', 'billingCycle',
+        'planExpiresAt', 'paidAt', 'downgradedAt', 'expiryReminderSentFor', 'suspended']);
     }
-    match /admins/{uid}     { allow read: if isSignedIn() && request.auth.uid == uid; allow write: if false; }
-    match /staffLinks/{uid} { allow read: if isSignedIn() && request.auth.uid == uid; allow write: if false; }
+    match /admins/{uid}     { allow read: if (isSignedIn() && request.auth.uid == uid) || isAdmin(); allow write: if false; }
+    match /staffLinks/{uid} {
+      allow read: if (isSignedIn() && request.auth.uid == uid) || isAdmin() || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
+      allow write: if false;
+    }
+    match /staff/{id}       { allow read: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid); allow write: if false; }
 
     // ── Catalogue & stock ──────────────────────────────────────────────────
     function validProduct() {
       return request.resource.data.name is string && request.resource.data.name.size() >= 1
         && request.resource.data.price is number && request.resource.data.price >= 0;
     }
-    // Free plan: one new item per batch, and the counter must go up by one, to at most 100 (FREE_LIMITS).
+    function validUnits() {
+      let d = request.resource.data;
+      return d.get('units', []) is list && d.get('units', []).size() <= 10
+        && d.get('tiers', []) is list && d.get('tiers', []).size() <= 10;
+    }
+    // Free plan: one new item per batch, counter up by one, at most 100.
     function withinFreeLimit(id) {
-      let after = getAfter(/databases/$(database)/documents/counters/$(myBusinessUid())).data;
+      let after = getAfter(/databases/$(database)/documents/counters/$(bid())).data;
       return after.lastProductId == id && after.products <= 100;
     }
     match /counters/{ownerUid} {
-      allow read: if isSignedIn() && myBusinessUid() == ownerUid;
-      allow create: if canWrite() && myBusinessUid() == ownerUid && hasRole(['owner', 'manager', 'storekeeper']);
-      allow update: if canWrite() && myBusinessUid() == ownerUid && hasRole(['owner', 'manager', 'storekeeper'])
+      allow read: if isSignedIn() && member(ownerUid);
+      allow create: if canWriteFor(ownerUid) && hasModIn(ownerUid, 'inventory');
+      allow update: if canWriteFor(ownerUid) && hasModIn(ownerUid, 'inventory')
         && request.resource.data.products == resource.data.products + 1;
     }
     match /products/{id} {
       allow get: if mineOrMissing();
       allow list: if mine();
-      allow create: if newIsMine() && hasRole(['owner', 'manager', 'storekeeper']) && validProduct()
+      allow create: if newIsMine() && canInventory() && validProduct() && validUnits()
         && (isPro() || withinFreeLimit(id));
-      allow update: if staysMine() && hasRole(['owner', 'manager', 'storekeeper']) && validProduct();
+      allow update: if staysMine() && canInventory() && validProduct() && validUnits();
       allow delete: if false;
     }
     match /stock/{id} {
       allow get: if mineOrMissing();
       allow list: if mine();
-      allow create: if newIsMine() && hasRole(['owner', 'manager', 'storekeeper', 'cashier']);
-      // Cashiers can only take stock down (a sale); they can't add stock or change its cost.
-      allow update: if staysMine() && (hasRole(['owner', 'manager', 'storekeeper'])
-        || (hasRole(['cashier']) && changed().hasOnly(['qty', 'batches', 'updatedAt']) && request.resource.data.qty < resource.data.qty));
+      // A POS-only account may create a stock record only for a sale (qty <= 0).
+      allow create: if newIsMine() && branchOk()
+        && (canInventory() || (canPos() && request.resource.data.qty <= 0));
+      // Books access may raise qty so that a customer return can restock goods.
+      allow update: if staysMine() && ((canInventory() && atBranch(resource.data.get('branchId', 'main')) && branchOk())
+        || (canPos() && atBranch(resource.data.get('branchId', 'main')) && changed().hasOnly(['qty', 'batches', 'updatedAt']) && request.resource.data.qty < resource.data.qty)
+        || (canWriteBooks() && changed().hasOnly(['qty', 'updatedAt']) && request.resource.data.qty > resource.data.qty));
       allow delete: if false;
     }
 
-    // ── Money records: append-only, never edited or deleted from the app ───
+    // ── Bookings (service businesses) ──────────────────────────────────────
+    // Once billed, the link to the sale can't be changed; a deposit total can never go down; who made it is fixed.
+    function bookingKept() {
+      let r = resource.data; let n = request.resource.data;
+      return (r.get('saleId', '') == '' || !changed().hasAny(['saleId']))
+        && n.get('depositPaid', 0) >= r.get('depositPaid', 0)
+        && (!('createdBy' in r) || n.createdBy == r.createdBy);
+    }
+    match /bookings/{id} {
+      allow get: if isSignedIn() && (resource == null || (mine() && (canPos() || canSeeFinance())));
+      allow list: if mine() && (canPos() || canSeeFinance());
+      allow create: if newIsMine() && canPos() && branchOk();
+      allow update: if staysMine() && canPos() && branchOk() && bookingKept();
+      allow delete: if false;
+    }
+
+    // ── Shift handovers: append-only. Each person records their own. ───────
+    match /shifts/{id} {
+      allow get: if mine() && (resource.data.staffUid == request.auth.uid || canSeeFinance());
+      allow list: if mine() && (resource.data.staffUid == request.auth.uid || canSeeFinance());
+      allow create: if newIsMine() && canPos() && branchOk()
+        && request.resource.data.staffUid == request.auth.uid
+        && request.resource.data.counted is number && request.resource.data.expectedCash is number
+        && request.resource.data.variance == request.resource.data.counted - request.resource.data.expectedCash;
+      allow update, delete: if false;
+    }
+
+    // ── Customers ──────────────────────────────────────────────────────────
+    function validCustomer() {
+      return request.resource.data.name is string
+        && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 80
+        && request.resource.data.get('phone', '') is string && request.resource.data.get('phone', '').size() <= 30;
+    }
+    match /customers/{id} {
+      allow get: if isSignedIn() && (resource == null || (mine() && (canPos() || canSeeFinance())));
+      allow list: if mine() && (canPos() || canSeeFinance());
+      allow create: if newIsMine() && (canPos() || canWriteBooks())
+        && request.resource.data.keys().hasOnly(['uid', 'name', 'phone', 'createdAt']) && validCustomer();
+      allow update: if staysMine() && (canPos() || canWriteBooks())
+        && changed().hasOnly(['name', 'phone', 'updatedAt']) && validCustomer();
+      allow delete: if false;
+    }
+
+    // ── Money records: append-only ─────────────────────────────────────────
+    function validCreditSale() {
+      let d = request.resource.data;
+      return d.get('balance', 0) == 0
+        || (d.balance > 0 && d.get('credit', false) == true && d.customer is map && d.customer.name is string
+            && d.dueDate is string && d.get('paid', 0) >= 0 && d.get('paid', 0) + d.balance == d.total);
+    }
+    // Keep the 10% staff limit in step with STAFF_DISCOUNT_LIMIT_PCT in lib/pricing.js.
+    function validDiscount() {
+      let d = request.resource.data;
+      return !d.keys().hasAny(['discount'])
+        || (d.discount is number && d.discount > 0 && d.subtotal is number && d.discount <= d.subtotal
+            && d.subtotal - d.discount == d.total
+            && d.get('discountReason', '') is string && d.get('discountReason', '').size() <= 60
+            && (canOverridePrice() || d.discount * 10000 <= d.subtotal * 1001));
+    }
+    // Only the server's EFRIS worker may mark a sale fiscalised or give it URA numbers.
+    function notPreFiscalised() {
+      let d = request.resource.data;
+      return !d.keys().hasAny(['fdn', 'verificationCode', 'fiscalQr'])
+        && d.get('fiscalStatus', 'NOT_ENABLED') in ['PENDING', 'NOT_ENABLED'];
+    }
+    function balanceOk() {
+      let r = resource.data; let n = request.resource.data;
+      return n.balance >= 0 && n.balance < r.balance
+        && n.balance == r.total - n.get('paid', 0) - n.get('credited', 0)
+        && (n.balance == 0 ? n.status == 'PAID' : n.status in ['PARTIAL', 'UNPAID']);
+    }
+    function creditPayment() {
+      return (canPos() || canWriteBooks())
+        && changed().hasOnly(['paid', 'balance', 'status', 'updatedAt'])
+        && request.resource.data.paid > resource.data.get('paid', 0);
+    }
+    function creditNote() {
+      return canWriteBooks()
+        && (changed().hasOnly(['balance', 'credited', 'status', 'updatedAt'])
+          // writing off a bad debt is for the owner only
+          || (isOwner() && changed().hasOnly(['balance', 'credited', 'status', 'updatedAt', 'writtenOff'])))
+        && request.resource.data.credited > resource.data.get('credited', 0);
+    }
     match /sales/{id} {
       allow get: if mineOrMissing();
       allow list: if mine();
-      allow create: if newIsMine() && hasRole(['owner', 'manager', 'cashier'])
-        && request.resource.data.cashierUid == request.auth.uid && request.resource.data.total >= 0;
+      // Split payments are several entries in `tenders`.
+      allow create: if newIsMine() && canPos() && branchOk()
+        && request.resource.data.cashierUid == request.auth.uid && request.resource.data.total >= 0
+        && request.resource.data.lines is list && request.resource.data.tenders is list
+        && request.resource.data.tenders.size() <= 10
+        && validCreditSale() && validDiscount() && notPreFiscalised();
+      allow update: if staysMine() && resource.data.get('credit', false) == true
+        && (creditPayment() || creditNote()) && balanceOk();
+      allow delete: if false;
+    }
+    function salePath(saleId) { return /databases/$(database)/documents/sales/$(saleId); }
+    match /payments/{id} {
+      allow get: if isSignedIn() && (resource == null || (mine() && (canPos() || canSeeFinance())));
+      allow list: if mine() && (canPos() || canSeeFinance());
+      allow create: if newIsMine() && (canPos() || canWriteBooks())
+        && request.resource.data.amount is number && request.resource.data.amount > 0
+        && request.resource.data.method in ['cash', 'mtn_momo', 'airtel_money', 'card', 'bank']
+        && request.resource.data.saleId is string
+        && getAfter(salePath(request.resource.data.saleId)).data.uid == request.resource.data.uid
+        && getAfter(salePath(request.resource.data.saleId)).data.get('paid', 0)
+           == get(salePath(request.resource.data.saleId)).data.get('paid', 0) + request.resource.data.amount;
+      allow update, delete: if false;
     }
     match /returns/{id} {
-      allow get: if mineOrMissing() && canSeeFinance();
+      allow get: if isSignedIn() && (resource == null || (mine() && canSeeFinance()));
       allow list: if mine() && canSeeFinance();
-      allow create: if newIsMine() && hasRole(['owner', 'manager']);
+      allow create: if newIsMine() && canSeeFinance()
+        && request.resource.data.get('creditPortion', 0) >= 0;
+    }
+
+    // Journal entries are immutable, must balance and must match the poster's access.
+    // Back-dated kinds of entry must also fall after the owner's lock date.
+    function canPostJournal() {
+      let t = request.resource.data.eventType;
+      let allowed = (t == 'SALE' && canPos())
+        || (t in ['RECEIPT', 'ADJUSTMENT', 'WRITE_OFF', 'OPENING_BALANCE'] && canInventory())
+        || (t in ['RETURN', 'EXPENSE', 'SUPPLIER_PAYMENT', 'LOAN_DRAW', 'LOAN_PAYMENT', 'SAVINGS_DEPOSIT', 'SAVINGS_WITHDRAW', 'REVERSAL'] && canWriteBooks())
+        || (t == 'MANUAL' && canWriteBooks() && isPro())
+        || (t in ['CUSTOMER_PAYMENT', 'SHIFT_VARIANCE'] && (canPos() || canWriteBooks()))
+        // A debit note is posted only together with its EFRIS job.
+        || (t == 'DEBIT_NOTE' && canSeeFinance() && efrisPlan()
+            && existsAfter(/databases/$(database)/documents/efrisQueue/$('DEBIT_NOTE_' + request.resource.data.sourceId)));
+      return allowed
+        && (!(t in ['MANUAL', 'EXPENSE', 'SUPPLIER_PAYMENT', 'LOAN_DRAW', 'DEBIT_NOTE'])
+            || request.resource.data.createdAt > ownerDoc().get('booksLockedTo', 0));
     }
     match /journalEntries/{id} {
-      allow get: if mineOrMissing() && canSeeFinance();
+      allow get: if isSignedIn() && (resource == null || (mine() && canSeeFinance()));
       allow list: if mine() && canSeeFinance();
-      allow create: if newIsMine() && request.resource.data.totalDebit == request.resource.data.totalCredit;
+      allow create: if newIsMine() && canPostJournal()
+        && request.resource.data.id == id && request.resource.data.immutable == true
+        && request.resource.data.lines is list
+        && request.resource.data.totalDebit >= 0
+        && request.resource.data.totalDebit == request.resource.data.totalCredit;
+      allow update, delete: if false;
     }
     match /stockMovements/{id} {
       allow get: if mineOrMissing();
       allow list: if mine();
-      allow create: if newIsMine() && hasRole(['owner', 'manager', 'storekeeper', 'cashier']);
+      allow create: if newIsMine() && (request.resource.data.type == 'RETURN' || branchOk())
+        && (canInventory() || canPos() || (canWriteBooks() && request.resource.data.type == 'RETURN'))
+        && (request.resource.data.type != 'RECEIPT'
+            || (canInventory() && request.resource.data.qty > 0));
     }
-    match /auditLogs/{id} {
+
+    // ── Goods taken on credit ──────────────────────────────────────────────
+    function canSeePayables() { return canInventory() || canSeeFinance(); }
+    function canPaySuppliers() { return canSeeFinance(); }
+    match /purchases/{id} {
+      allow get: if isSignedIn() && (resource == null || (mine() && canSeePayables()));
+      allow list: if mine() && canSeePayables();
+      allow create: if newIsMine() && canInventory() && branchOk()
+        && request.resource.data.total > 0 && request.resource.data.paid >= 0
+        && request.resource.data.paid <= request.resource.data.total
+        && request.resource.data.balance == request.resource.data.total - request.resource.data.paid;
+      allow update: if staysMine() && canPaySuppliers()
+        && changed().hasOnly(['paid', 'balance', 'status', 'updatedAt'])
+        && request.resource.data.paid > resource.data.paid
+        && request.resource.data.balance >= 0
+        && request.resource.data.balance == resource.data.total - request.resource.data.paid;
+      allow delete: if false;
+    }
+    match /supplierPayments/{id} {
+      allow get: if isSignedIn() && (resource == null || (mine() && canSeePayables()));
+      allow list: if mine() && canSeePayables();
+      allow create: if newIsMine() && canPaySuppliers() && request.resource.data.amount > 0;
+    }
+
+    // ── Books (Silver and up to write; history stays readable) ─────────────
+    function validExpense() {
+      return request.resource.data.amount is number && request.resource.data.amount > 0
+        && request.resource.data.vat is number && request.resource.data.vat >= 0 && request.resource.data.vat < request.resource.data.amount
+        && request.resource.data.category is string && request.resource.data.date is number
+        && request.resource.data.date <= request.time.toMillis() + 86400000;
+    }
+    match /expenses/{id} {
       allow read: if mine() && canSeeFinance();
+      allow create: if newIsMine() && canWriteBooks() && isPro() && validExpense() && branchOk();
+      allow update, delete: if false;
+    }
+    match /budgets/{id} {
+      allow read: if mine() && canSeeFinance();
+      allow create: if newIsMine() && canWriteBooks() && isPro()
+        && request.resource.data.month is string && request.resource.data.items is map;
+      allow update: if staysMine() && canWriteBooks() && isPro() && changed().hasOnly(['items', 'updatedAt']);
+      allow delete: if false;
+    }
+    match /savings/{id} {
+      allow read: if mine() && canSeeFinance();
+      allow create: if newIsMine() && canWriteBooks() && isPro()
+        && request.resource.data.name is string && request.resource.data.balance == 0;
+      allow update: if staysMine() && canWriteBooks() && isPro()
+        && changed().hasOnly(['balance', 'history']) && request.resource.data.balance >= 0;
+      allow delete: if false;
+    }
+    match /loans/{id} {
+      allow read: if mine() && canSeeFinance();
+      allow create: if newIsMine() && canWriteBooks() && isPro()
+        && request.resource.data.principal is number && request.resource.data.principal > 0
+        && request.resource.data.balance == request.resource.data.principal
+        && request.resource.data.status == 'active';
+      allow update: if staysMine() && canWriteBooks() && isPro()
+        && changed().hasOnly(['balance', 'lastPaymentAt', 'interestPaid', 'principalPaid', 'status', 'payments'])
+        && request.resource.data.balance >= 0 && request.resource.data.balance <= resource.data.balance
+        && request.resource.data.principalPaid >= resource.data.principalPaid;
+      allow delete: if false;
+    }
+
+    match /auditLogs/{id} {
+      allow read: if mine() && isOwner();
       allow create: if newIsMine() && request.resource.data.actor == request.auth.uid;
+    }
+    // Each kind of EFRIS job needs the matching access, and documents sent to URA must belong to a real record.
+    function validJob(id) {
+      let d = request.resource.data;
+      let t = d.type;
+      return d.keys().hasOnly(['id', 'uid', 'type', 'refId', 'payload', 'status', 'attempts', 'nextAttemptAt', 'createdAt', 'lastError'])
+        && d.refId is string && d.id == id && id == t + '_' + d.refId
+        && d.status == 'PENDING' && d.attempts == 0
+        && ((t == 'INVOICE' && canPos() && getAfter(salePath(d.refId)).data.uid == d.uid
+              && getAfter(salePath(d.refId)).data.fiscalStatus == 'PENDING')
+          || (t == 'CREDIT_NOTE' && canSeeFinance()
+              && getAfter(/databases/$(database)/documents/returns/$(d.refId)).data.uid == d.uid)
+          || (t == 'DEBIT_NOTE' && canSeeFinance()
+              && existsAfter(/databases/$(database)/documents/journalEntries/$('je_' + id)))
+          || (t == 'FDN_CHECK' && canSeeFinance())
+          || (t in ['GOODS', 'STOCK_IN', 'STOCK_ADJUST', 'STOCK_TRANSFER'] && canInventory()));
     }
     match /efrisQueue/{id} {
       allow read: if mine() && canSeeFinance();
-      allow create: if newIsMine() && isPro() && request.resource.data.status == 'PENDING';
-      allow update: if staysMine() && canSeeFinance() && isPro() && request.resource.data.status == 'PENDING'
+      allow create: if newIsMine() && efrisPlan() && validJob(id);
+      allow update: if staysMine() && canSeeFinance() && efrisPlan() && request.resource.data.status == 'PENDING'
         && changed().hasOnly(['status', 'attempts', 'nextAttemptAt', 'lastError', 'requeuedAt']);
     }
 
-    // ── Subscription payments: written by server.js only ───────────────────
-    match /subscriptionPayments/{id} { allow read: if isSignedIn() && resource.data.uid == request.auth.uid; allow write: if false; }
-    match /subscriptionClaims/{id}   { allow read: if isSignedIn() && resource.data.uid == request.auth.uid; allow write: if false; }
-
-    // Legacy expense tracker (unchanged behaviour)
-    match /expenses/{id} {
-      allow read, update, delete: if isSignedIn() && resource.data.uid == request.auth.uid;
-      allow create: if isSignedIn() && request.resource.data.uid == request.auth.uid;
+    // ── Locations ──────────────────────────────────────────────────────────
+    function inBusiness(o) { return isSignedIn() && member(o); }
+    match /branches/{id} {
+      allow read: if isSignedIn() && (resource == null || inBusiness(resource.data.uid));
+      allow create: if newIsMine() && isOwner() && id != 'main' && planAllows(id);
+      allow update: if staysMine() && isOwner();
+      allow delete: if false;
     }
+    match /branchStaff/{staffUid} {
+      allow read: if isSignedIn() && (request.auth.uid == staffUid || resource.data.uid == request.auth.uid);
+      allow create, update: if newIsMine() && isOwner()
+        && get(/databases/$(database)/documents/staffLinks/$(staffUid)).data.ownerUid == request.auth.uid
+        && planAllows(request.resource.data.branchId);
+      allow delete: if false;
+    }
+    match /stockTransfers/{id} {
+      allow read: if mine();
+      allow create: if newIsMine() && (canPos() || canInventory())
+        && request.resource.data.status == 'requested' && request.resource.data.receivedQty == 0
+        && request.resource.data.qty > 0 && request.resource.data.from != request.resource.data.to
+        && planAllows(request.resource.data.from) && planAllows(request.resource.data.to);
+      allow update: if staysMine() && canInventory()
+        && !changed().hasAny(['uid', 'from', 'to', 'productId', 'qty'])
+        && ((resource.data.status == 'requested' && request.resource.data.status == 'in_transit'
+              && !changed().hasAny(['receivedQty']) && atBranch(resource.data.from))
+          || (resource.data.status == 'in_transit' && request.resource.data.status in ['in_transit', 'received']
+              && request.resource.data.receivedQty > resource.data.receivedQty
+              && request.resource.data.receivedQty <= resource.data.qty && atBranch(resource.data.to)));
+      allow delete: if false;
+    }
+
+    // ── Admin notices: written only by server.js (which enforces the 30-word limit) ──
+    match /announcements/{id} { allow read: if isSignedIn(); allow write: if false; }
+    match /broadcasts/{id}    { allow read, write: if false; }
+
+    // ── Subscription payments: written by server.js only ───────────────────
+    match /subscriptionPayments/{id} { allow read: if (isSignedIn() && resource.data.uid == request.auth.uid) || isAdmin(); allow write: if false; }
+    match /subscriptionClaims/{id}   { allow read: if (isSignedIn() && resource.data.uid == request.auth.uid) || isAdmin(); allow write: if false; }
   }
 }

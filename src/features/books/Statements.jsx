@@ -41,7 +41,7 @@ function trend(entries) {
       const dr = Number(l.debit) || 0, cr = Number(l.credit) || 0;
       if (l.account === '4000') r.sales += cr - dr;
       else if (l.account === '4100') r.sales -= dr - cr;                       // returns reduce net sales
-      else if (['5000', '5100', '5200', '6000', '6100'].includes(l.account)) { // COGS, write-offs, till short, expenses, interest & fees
+      else if (['5000', '5100', '5200', '6000', '6100', '6200', '6300', '6400', '4200'].includes(l.account)) { // COGS, write-offs, till short, expenses, interest & fees
         r.costs += dr - cr;
         if (l.account === '6100') r.interest += dr - cr;
       }
@@ -115,14 +115,14 @@ export default function Statements({ biz, books, range, period }) {
   const flow = [
     { label: 'Net sales', values: [pl.netSales], color: C.orange },
     { label: 'Cost of goods', values: [pl.cogs], color: C.gray },
-    { label: 'Expenses & other', values: [pl.opexTotal + pl.shrinkage + pl.cashShort + pl.interest], color: C.amber },
+    { label: 'Expenses & other', values: [pl.opexTotal + pl.otherTotal], color: C.amber },
     { label: pl.net >= 0 ? 'Net profit' : 'Net loss', values: [pl.net], color: pl.net >= 0 ? C.green : C.red },
   ];
   const cash = [
     { label: 'Opening cash', values: [cf.opening], color: C.blue }, { label: 'Money in', values: [cf.inflow], color: C.green },
     { label: 'Money out', values: [cf.outflow], color: C.red }, { label: 'Closing cash', values: [cf.closing], color: C.blue },
   ];
-  const spend = [...pl.opex.map((x) => ({ name: x.name, amount: x.amount })), { name: 'Loan interest & fees', amount: pl.interest }, { name: 'Write-offs & damaged returns', amount: pl.shrinkage }, { name: 'Till over/short', amount: pl.cashShort }]
+  const spend = [...pl.opex.map((x) => ({ name: x.name, amount: x.amount })), ...pl.other.map(([name, amount]) => ({ name, amount }))]
     .filter((x) => x.amount > 0).sort((a, b) => b.amount - a.amount).slice(0, 8);
   const spendMax = Math.max(1, ...spend.map((x) => x.amount));
   const downloadPdf = async () => {
@@ -195,7 +195,7 @@ export default function Statements({ biz, books, range, period }) {
             <SHead>Income</SHead><SRow label="Sales (excl. VAT)" amount={pl.sales} indent /><SRow label="Less: sales returns" amount={-pl.returns} indent /><SRow bold label="Net sales" amount={pl.netSales} />
             <SHead>Cost of goods sold</SHead><SRow label="Cost of goods sold" amount={pl.cogs} indent /><SRow bold label="Gross profit" amount={pl.grossProfit} note={`${pl.grossMargin.toFixed(1)}%`} />
             <SHead>Operating expenses</SHead>{pl.opex.map((x) => <SRow key={x.name} label={x.name} amount={x.amount} indent />)}<SRow bold label="Total operating expenses" amount={pl.opexTotal} />
-            <SHead>Other</SHead><SRow label="Write-offs & damaged returns" amount={pl.shrinkage} indent /><SRow label="Till over/short" amount={pl.cashShort} indent /><SRow label="Loan interest & fees" amount={pl.interest} indent />
+            <SHead>Other</SHead>{pl.other.filter(([, v]) => v).map(([l, v]) => <SRow key={l} label={l} amount={v} indent />)}
             <SRow bold label={pl.net >= 0 ? 'Net profit' : 'Net loss'} amount={pl.net} note={`${pl.netMargin.toFixed(1)}%`} />
           </tbody></table></section>
 

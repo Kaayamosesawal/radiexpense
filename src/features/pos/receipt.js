@@ -22,6 +22,7 @@ export function toReceipt(id, sale, later = []) {
   const paid = paidNow + sum(later, (p) => p.amount);
   const credited = Number(sale.credited || 0);   // goods returned against this invoice (a credit note, no cash paid out)
   const balance = Math.max(0, total - paid - credited);
+  const writtenOff = Number(sale.writtenOff || 0);   // given up as a bad debt, not paid
   // Lines are already net of any discount (their `gross` is what the customer pays); this is the amount given off, for display
   const discount = Math.round(Number(sale.discount ?? sum(sale.lines, (l) => l.discount)) || 0);
 
@@ -34,6 +35,7 @@ export function toReceipt(id, sale, later = []) {
   ].map((p) => { owing -= p.amount; return { ...p, method: METHODS[p.method] || p.method, balanceAfter: owing }; });
 
   return {
+    writtenOff,
     id, servedBy: sale.cashierName || '', total, lines: sale.lines, discount, discountReason: sale.discountReason || '',
     vat: sale.vat ?? sale.lines.reduce((s, l) => s + splitVat(l.gross, l.taxCategory).vat, 0),
     date, method: label,

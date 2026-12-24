@@ -351,11 +351,13 @@ function purchaseEntry(base, total, paid, method) {
  * Goods received. `paid` = amount paid now (default: all of it). Anything unpaid is booked as money owed to `supplier`
  * and tracked in `purchases` until settled with payPurchase().
  */
-export async function receiveGoods(biz, { grnId, branchId = biz.branchId || 'main', lines, supplier = '', paid, method = 'cash', dueDate = null }) {
+export async function receiveGoods(biz, { grnId, branchId = biz.branchId || 'main', lines, supplier = '', paid, method = 'cash', dueDate = null, efrisInvoiceNo = '', receivedAt }) {
   need(biz, 'receive');
   if (!grnId || !lines?.length) throw err(400, 'grnId and lines are required');
   if (lines.some((l) => !l.productId || !(Number(l.qty) > 0) || !(Number(l.unitCost) >= 0))) throw err(400, 'Each line needs a product, a quantity above zero and a cost of zero or more');
   const uid = biz.ownerUid, je = ref('journalEntries', `je_RECEIPT_${grnId}`);
+  // When the goods were entered (kept while offline), unless the owner has since locked that period.
+  const at = receivedAt > (biz.owner?.booksLockedTo || 0) ? receivedAt : Date.now();
   return runTransaction(db, async (tx) => {
     // Cashiers/storekeepers can't read journals, so the movement doc is the duplicate guard.
     if ((await tx.get(ref('stockMovements', `${grnId}_0`))).exists()) return { duplicate: true };
@@ -369,7 +371,7 @@ export async function receiveGoods(biz, { grnId, branchId = biz.branchId || 'mai
       const avgCost = qty ? (st.qty * st.avgCost + value) / qty : l.unitCost;     // weighted average
       const batches = l.batch || l.expiry ? [...(st.batches || []), { batch: l.batch || '', expiry: l.expiry || null, qty: l.qty }] : st.batches || [];
       tx.set(ref('stock', sid(branchId, l.productId)), { uid, branchId, productId: l.productId, qty, avgCost, batches, updatedAt: Date.now() }, { merge: true });
-      tx.set(ref('stockMovements', `${grnId}_${i}`), { uid, branchId, productId: l.productId, type: 'RECEIPT', qty: l.qty, value, refId: grnId, createdAt: Date.now() });
+      tx.set(ref('stockMovements', `${grnId}_${i}`), { uid, branchId, productId: l.productId, type: 'RECEIPT', qty: l.qty, value, refId: grnId, createdAt: at });
     });
     const paidNow = paid == null ? total : L.r0(Number(paid));
     if (!(paidNow >= 0) || paidNow > total) throw err(400, 'Amount paid must be between 0 and the total cost');
@@ -377,10 +379,10 @@ export async function receiveGoods(biz, { grnId, branchId = biz.branchId || 'mai
     if (owed > 0 && !who) throw err(400, 'Enter the supplier you owe');
     if (total > 0) {   // nothing to journal for free stock (same as the opening-stock path)
       const base = L.receiptEntry({ uid, branchId, grnId, total, actor: { uid: biz.uid } });
-      tx.set(je, { ...purchaseEntry(base, total, paidNow, method), createdAt: Date.now() });
+      tx.set(je, { ...purchaseEntry(base, total, paidNow, method), createdAt: at });
       tx.set(ref('purchases', grnId), { uid, branchId, supplier: who, method, dueDate: dueDate || null, total, paid: paidNow, balance: owed,
-        status: owed === 0 ? 'PAID' : paidNow > 0 ? 'PARTIAL' : 'UNPAID',
-        lines: lines.map((l) => ({ productId: l.productId, name: String(l.name || '').slice(0, 120), qty: l.qty, unitCost: l.unitCost, ...(l.unit && l.unitQty > 0 && { unit: String(l.unit).slice(0, 30), unitQty: Number(l.unitQty) }) })), createdAt: Date.now() });
+        status: owed === 0 ? 'PAID' : paidNow > 0 ? 'PARTIAL' : 'UNPAID', efrisInvoiceNo: String(efrisInvoiceNo || '').trim().slice(0, 60),
+        lines: lines.map((l) => ({ productId: l.productId, name: String(l.name || '').slice(0, 120), qty: l.qty, unitCost: l.unitCost, ...(l.unit && l.unitQty > 0 && { unit: String(l.unit).slice(0, 30), unitQty: Number(l.unitQty) }) })), createdAt: at });
     }
     if (efrisOn(biz)) { const j = efrisJob({ uid, type: 'STOCK_IN', refId: grnId, payload: { lines, branchId } }); tx.set(ref('efrisQueue', j.id), j); }
     return { duplicate: false, total, paid: paidNow, owed };
@@ -449,6 +451,7 @@ export async function returnSale(biz, { returnId, saleId, lines, restock = true,
     if (r.exists()) return { duplicate: true };
     if (!sale.exists() || sale.data().uid !== uid) throw err(404, 'Sale not found');
     const s = sale.data();
+    if (s.writtenOff) throw err(400, 'This sale was written off as a bad debt, so it can’t be returned.');
     const snaps = await Promise.all(lines.map((l) => tx.get(ref('stock', sid(s.branchId, l.productId)))));
     let net = 0, vat = 0, cogs = 0;
     lines.forEach((l, i) => {

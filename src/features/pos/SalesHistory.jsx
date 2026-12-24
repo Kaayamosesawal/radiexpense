@@ -8,6 +8,7 @@ const day = (ms) => new Date(ms).toLocaleDateString('en-CA'); // YYYY-MM-DD, loc
 // Quote every cell, and stop spreadsheets treating text as a formula
 const cell = (v) => `"${String(v).replace(/^([=+\-@])/, "'$1").replace(/"/g, '""')}"`;
 const STATUS = { paid: 'Paid', part: 'Part paid', unpaid: 'Unpaid' };
+const statusOf = (r) => (r.writtenOff ? 'Written off' : STATUS[r.status]);
 
 export default function SalesHistory({ uid, shop, queued, onPay, branchId = null, names = {}, userName = '' }) {
   const [sales, setSales] = useState([]); const [pays, setPays] = useState([]); const [error, setError] = useState('');
@@ -44,7 +45,7 @@ export default function SalesHistory({ uid, shop, queued, onPay, branchId = null
   const exportCsv = () => {
     const table = [['Receipt', 'Date', 'Customer', 'Items', 'Discount', 'Discount reason', 'Total', 'VAT', 'Paid', 'Balance', 'Due date', 'Method', 'Received', 'Change', 'Payment status', 'Sync status'],
       ...rows.map((r) => [r.id, new Date(r.date).toLocaleString(), r.customer?.name || '', r.lines.map((l) => `${describeQty(l)} x ${l.name}`).join('; '),
-        r.discount, r.discountReason, r.total, r.vat, r.paid, r.balance, r.dueDate, r.method, r.received, r.change, STATUS[r.status], r.waiting ? 'Waiting to sync' : 'Synced'])];
+        r.discount, r.discountReason, r.total, r.vat, r.paid, r.balance, r.dueDate, r.method, r.received, r.change, statusOf(r), r.waiting ? 'Waiting to sync' : 'Synced'])];
     const url = URL.createObjectURL(new Blob(['\ufeff' + table.map((r) => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv' }));
     Object.assign(document.createElement('a'), { href: url, download: `sales-${show === 'owing' ? 'owing' : `${from}-to-${to}`}.csv` }).click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
@@ -62,7 +63,7 @@ export default function SalesHistory({ uid, shop, queued, onPay, branchId = null
       rows: [
         ...rows.map((r) => [num(r), new Date(r.date).toLocaleString('en-UG', { dateStyle: 'short', timeStyle: 'short' }), r.customer?.name || '\u00a0',
           r.lines.map((l) => `${describeQty(l)} x ${l.name}`).join('; '), n(r.total), n(r.paid), n(r.balance),
-          `${STATUS[r.status]}${r.dueDate && r.balance > 0 ? `, due ${r.dueDate}` : ''}${r.waiting ? ' (not synced)' : ''}`]),
+          `${statusOf(r)}${r.dueDate && r.balance > 0 ? `, due ${r.dueDate}` : ''}${r.waiting ? ' (not synced)' : ''}`]),
         ...(rows.length ? [['TOTAL', '\u00a0', '\u00a0', '\u00a0', n(sum((r) => r.total)), n(sum((r) => r.paid)), n(sum((r) => r.balance)), '\u00a0']] : []),
       ],
       filename: `sales-${show === 'owing' ? 'owing' : `${from}-to-${to}`}.pdf`,
@@ -109,8 +110,9 @@ export default function SalesHistory({ uid, shop, queued, onPay, branchId = null
               <span className="block truncate">{r.customer && <b>{r.customer.name}: </b>}{r.lines.map((l) => `${describeQty(l)} x ${l.name}`).join(', ')}</span>
               <span className="text-xs text-gray-500">{new Date(r.date).toLocaleString()}{r.method && `, ${r.method}`}{r.waiting && ', waiting to sync'}</span>
               {r.discount > 0 && <span className="block text-xs text-orange-600">Discount UGX {r.discount.toLocaleString()}{r.discountReason && ` (${r.discountReason})`}</span>}
+              {r.writtenOff > 0 && <span className="block text-xs font-bold text-red-600">Written off UGX {r.writtenOff.toLocaleString()}</span>}
               {r.balance > 0 && <span className={`block text-xs font-bold ${overdue ? 'text-red-600' : 'text-orange-600'}`}>
-                {STATUS[r.status]}, owes UGX {r.balance.toLocaleString()}{r.dueDate && `, due ${r.dueDate}`}{overdue && ' (overdue)'}</span>}
+                {statusOf(r)}, owes UGX {r.balance.toLocaleString()}{r.dueDate && `, due ${r.dueDate}`}{overdue && ' (overdue)'}</span>}
             </span>
             <b className="shrink-0">UGX {r.total.toLocaleString()}</b>
           </div>

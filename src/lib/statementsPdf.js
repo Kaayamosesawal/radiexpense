@@ -152,7 +152,7 @@ export async function buildStatementsPdf(d) {
   legend([['Income', C.orange], ['Costs', C.gray], ['Other expenses', C.amber], ['Profit', C.green], ['Loss', C.red]]);
   barChart([
     { label: 'Net sales', values: [pl.netSales], colors: [C.orange] }, { label: 'Cost of goods', values: [pl.cogs], colors: [C.gray] },
-    { label: 'Expenses & other', values: [pl.opexTotal + pl.shrinkage + pl.cashShort + pl.interest], colors: [C.amber] },
+    { label: 'Expenses & other', values: [pl.opexTotal + pl.otherTotal], colors: [C.amber] },
     { label: pl.net >= 0 ? 'Net profit' : 'Net loss', values: [pl.net], colors: [pl.net >= 0 ? C.green : C.red] },
   ], 46);
 
@@ -183,7 +183,7 @@ export async function buildStatementsPdf(d) {
   sHead('Income'); sRow('Sales (excl. VAT)', pl.sales, { indent: true }); sRow('Less: sales returns', -pl.returns, { indent: true }); sRow('Net sales', pl.netSales, { bold: true });
   sHead('Cost of goods sold'); sRow('Cost of goods sold', pl.cogs, { indent: true }); sRow('Gross profit', pl.grossProfit, { bold: true, note: `${pl.grossMargin.toFixed(1)}%` });
   sHead('Operating expenses'); pl.opex.forEach((o) => sRow(o.name, o.amount, { indent: true })); sRow('Total operating expenses', pl.opexTotal, { bold: true });
-  sHead('Other'); sRow('Write-offs & damaged returns', pl.shrinkage, { indent: true }); sRow('Till over/short', pl.cashShort, { indent: true }); sRow('Loan interest', pl.interest, { indent: true });
+  sHead('Other'); pl.other.filter(([, v]) => v).forEach(([l, v]) => sRow(l, v, { indent: true }));
   sRow(pl.net >= 0 ? 'Net profit' : 'Net loss', pl.net, { bold: true, note: `${pl.netMargin.toFixed(1)}%` });
 
   heading('Balance sheet', 50);

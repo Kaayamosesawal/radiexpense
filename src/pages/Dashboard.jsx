@@ -7,6 +7,7 @@ import { useLive, ugx } from '../hooks/useLive.js';
 import { Alert } from '../components/ui.jsx';
 import { useAuth } from '../hooks/useAuth.jsx';
 import Announcements from '../features/announcements/Banner.jsx';
+import TradingCash from '../features/books/TradingCash.jsx';
 import SalesTrend from '../features/dashboard/SalesTrend.jsx';
 
 const Card = ({ label, value, sub, accent }) => (
@@ -49,6 +50,8 @@ export default function Dashboard() {
   const sales = useLive(() => o && query(collection(db, 'sales'), where('uid', '==', o), where('createdAt', '>=', day.getTime()), orderBy('createdAt', 'desc'), limit(500)), [o]);
   const products = useLive(() => o && query(collection(db, 'products'), where('uid', '==', o)), [o]);
   const stock = useLive(() => o && query(collection(db, 'stock'), where('uid', '==', o)), [o]);
+  const money = biz.can('view_reports');
+  const journal = useLive(() => o && money && query(collection(db, 'journalEntries'), where('uid', '==', o), where('createdAt', '>=', day.getTime()), orderBy('createdAt', 'desc'), limit(1000)), [o, money]);
   // One loading screen until everything is in, so zeros and "Add your first item" never flash before the real figures.
   if (biz.loading || sales.loading || products.loading || stock.loading) return (
     <div role="status" aria-label="Loading your workspace" className="space-y-4 p-4">
@@ -79,6 +82,7 @@ export default function Dashboard() {
         <Card label={biz.sector === 'service' ? 'Services & supplies' : 'Items in catalogue'} value={products.items.length} sub={biz.isPro ? 'Unlimited (Pro)' : `of ${biz.limits?.products ?? 100} on Free`} />
         <Card label="Low stock" value={low.length} sub="at or below reorder level" />
       </div>
+      {money && !journal.error && <TradingCash entries={journal.items} label="today" />}
       {!biz.isPro && <Link to="/profile" className="block rounded-3xl bg-radi-orange p-4 text-sm font-black text-white shadow-orange">Go Pro: unlimited items, Excel import and EFRIS. See Silver, Gold and Platinum →</Link>}
       {biz.sector === 'service' && biz.can('sell') && <Link to="/bookings" className="block rounded-3xl bg-white p-4 text-sm font-black shadow-premium">📅 {biz.type.bookings.map((b) => b.title).join(' · ')} →</Link>}
       {biz.isPro && biz.can('manage_inventory') && <Link to="/inventory" state={{ tab: 'smart' }} className="block rounded-3xl bg-white p-4 text-sm font-black shadow-premium">💡 Insights: what to restock, what is at risk →</Link>}

@@ -38,8 +38,13 @@ export function profitAndLoss(entries) {
   for (const e of entries) for (const l of e.lines) if (l.account === '6000') cat.set(l.memo || 'Other', (cat.get(l.memo || 'Other') || 0) + l.debit - l.credit);
   const opex = [...cat.entries()].map(([name, amount]) => ({ name, amount })).sort((a, b) => b.amount - a.amount);
   const opexTotal = opex.reduce((s, r) => s + r.amount, 0);
-  const net = grossProfit - shrinkage - cashShort - opexTotal - interest;
-  return { sales, returns, netSales, cogs, grossProfit, shrinkage, cashShort, opex, opexTotal, interest, net,
+  const depreciation = dr(m, '6200'), badDebts = dr(m, '6300'), assetLoss = dr(m, '6400'), assetGain = cr(m, '4200');
+  // Every cost or gain below gross profit that isn't an operating expense; reports print this list as it is.
+  const other = [['Write-offs & damaged returns', shrinkage], ['Till over/short', cashShort], ['Loan interest & fees', interest], ['Depreciation', depreciation],
+    ['Bad debts written off', badDebts], ['Loss on assets', assetLoss], ['Less: gain on assets', 0 - assetGain]];
+  const otherTotal = other.reduce((s, [, v]) => s + v, 0);
+  const net = grossProfit - opexTotal - otherTotal;
+  return { other, otherTotal, depreciation, badDebts, sales, returns, netSales, cogs, grossProfit, shrinkage, cashShort, opex, opexTotal, interest, net,
     grossMargin: netSales ? (grossProfit / netSales) * 100 : 0, netMargin: netSales ? (net / netSales) * 100 : 0 };
 }
 
@@ -47,7 +52,7 @@ export function balanceSheet(allEntries) {
   const m = balances(allEntries), pl = profitAndLoss(allEntries);
   const pick = (type, f) => Object.values(CHART).filter((a) => a.type === type).map((a) => ({ code: a.code, name: a.name, amount: f(m, a.code) })).filter((r) => r.amount);
   const assets = pick('ASSET', dr), liabilities = pick('LIABILITY', cr);
-  const equity = [{ code: '3000', name: CHART['3000'].name, amount: cr(m, '3000') }, { code: '—', name: 'Retained profit', amount: pl.net }].filter((r) => r.amount);
+  const equity = [{ code: '3000', name: 'Owner’s capital & opening balances', amount: cr(m, '3000') }, ...['3100', '3200'].map((c) => ({ code: c, name: CHART[c].name, amount: cr(m, c) })), { code: '—', name: 'Retained profit', amount: pl.net }].filter((r) => r.amount);
   const sum = (a) => a.reduce((s, r) => s + r.amount, 0);
   const A = sum(assets), Lb = sum(liabilities), E = sum(equity);
   return { assets, liabilities, equity, totalAssets: A, totalLiabilities: Lb, totalEquity: E, balanced: Math.abs(A - Lb - E) < 1 };
@@ -59,14 +64,25 @@ export function trialBalance(entries) {
   return { rows, debit: rows.reduce((s, r) => s + r.debit, 0), credit: rows.reduce((s, r) => s + r.credit, 0) };
 }
 
-const FLOW_LABEL = { SALE: 'Sales receipts', RETURN: 'Customer refunds', EXPENSE: 'Expenses paid', SUPPLIER_PAYMENT: 'Suppliers paid', LOAN_DRAW: 'Loans received', LOAN_PAYMENT: 'Loan repayments', SAVINGS_DEPOSIT: 'Moved to savings', SAVINGS_WITHDRAW: 'Withdrawn from savings', SHIFT_VARIANCE: 'Till over/short', MANUAL: 'Manual adjustments', RECEIPT: 'Stock bought', CUSTOMER_PAYMENT: 'Customer payments', DEBIT_NOTE: 'Debit note receipts' };
+const FLOW_LABEL = { SALE: 'Sales receipts', RETURN: 'Customer refunds', EXPENSE: 'Expenses paid', SUPPLIER_PAYMENT: 'Suppliers paid', LOAN_DRAW: 'Loans received', LOAN_PAYMENT: 'Loan repayments', SAVINGS_DEPOSIT: 'Moved to savings', SAVINGS_WITHDRAW: 'Withdrawn from savings', SHIFT_VARIANCE: 'Till over/short', MANUAL: 'Manual adjustments', RECEIPT: 'Stock bought', CUSTOMER_PAYMENT: 'Customer payments', DEBIT_NOTE: 'Debit note receipts', ASSET_BUY: 'Assets bought', ASSET_PAY: 'Paid for assets', ASSET_SALE: 'Assets sold', BILL_PAY: 'Bills paid', DRAWING: 'Taken by owner', CAPITAL: 'Put in by owner', CASH_CHECK: 'Money count difference' };
 export const cashNet = (e) => e.lines.filter((l) => CASH_CODES.includes(l.account)).reduce((s, l) => s + l.debit - l.credit, 0);
 export function cashFlow(allEntries, from) {
   let opening = 0, closing = 0; const by = new Map();
   for (const e of allEntries) { const n = cashNet(e); if (!n) continue; closing += n;
-    if (e.createdAt < from) opening += n; else by.set(e.eventType, (by.get(e.eventType) || 0) + n); }
+    const t = e.kind || e.eventType;
+    if (e.createdAt < from) opening += n; else by.set(t, (by.get(t) || 0) + n); }
   const rows = [...by.entries()].map(([t, amount]) => ({ type: t, label: FLOW_LABEL[t] || 'Other', amount })).sort((a, b) => b.amount - a.amount);
   return { opening, closing, rows, inflow: rows.filter((r) => r.amount > 0).reduce((s, r) => s + r.amount, 0), outflow: rows.filter((r) => r.amount < 0).reduce((s, r) => s + r.amount, 0) };
+}
+
+/** Cash from trading: what came in from customers, less what went out for stock and expenses. Credit not yet paid either way is left out. */
+export function tradingCash(entries) {
+  const sum = (...types) => entries.filter((e) => types.includes(e.eventType)).reduce((s, e) => s + cashNet(e), 0);
+  const ofKind = (k) => entries.filter((e) => e.kind === k).reduce((s, e) => s + cashNet(e), 0);
+  const collected = sum('SALE', 'CUSTOMER_PAYMENT', 'DEBIT_NOTE', 'RETURN', 'SHIFT_VARIANCE') + ofKind('CASH_CHECK');
+  const stock = 0 - sum('RECEIPT', 'SUPPLIER_PAYMENT'), expenses = 0 - sum('EXPENSE') - ofKind('BILL_PAY');
+  const assets = 0 - ofKind('ASSET_BUY') - ofKind('ASSET_PAY') - ofKind('ASSET_SALE'), owner = ofKind('CAPITAL') + ofKind('DRAWING');
+  return { collected, stock, expenses, assets, owner, left: collected - stock - expenses - assets + owner };
 }
 
 /** VAT return summary. Output VAT from sales less returns, minus input VAT claimed on expenses. Prices in this app are VAT-inclusive. */

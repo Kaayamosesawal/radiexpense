@@ -13,7 +13,7 @@ export const exportPnl = (biz, range, p) => printPdf({ title: 'Profit & Loss', s
   ['INCOME', B], ['Sales (excl. VAT)', f(p.sales)], ['Less: sales returns', f(-p.returns)], ['Net sales', f(p.netSales)],
   ['COST OF GOODS SOLD', B], ['Cost of goods sold', f(p.cogs)], ['GROSS PROFIT', `${f(p.grossProfit)}  (${p.grossMargin.toFixed(1)}%)`],
   ['OPERATING EXPENSES', B], ...p.opex.map((o) => [o.name, f(o.amount)]), ['Total operating expenses', f(p.opexTotal)],
-  ['OTHER', B], ['Stock write-offs & damaged returns', f(p.shrinkage)], ['Till over/short', f(p.cashShort)], ['Loan interest', f(p.interest)],
+  ['OTHER', B], ...p.other.filter(([, v]) => v).map(([l, v]) => [l, f(v)]),
   [p.net >= 0 ? 'NET PROFIT' : 'NET LOSS', `${f(p.net)}  (${p.netMargin.toFixed(1)}%)`]] });
 
 export const exportBalanceSheet = (biz, range, b) => printPdf({ title: 'Balance Sheet', subtitle: asAt(biz, range), headers: ['Account', 'UGX'], rows: [
@@ -51,7 +51,7 @@ export const exportStatementPack = (biz, range, { pl, bs, cf }, loans = [], x = 
     ['SUMMARY', B], ['Net sales', f(pl.netSales)], ['Gross profit', `${f(pl.grossProfit)}  (${pl.grossMargin.toFixed(1)}%)`], [pl.net >= 0 ? 'Net profit' : 'Net loss', `${f(pl.net)}  (${pl.netMargin.toFixed(1)}%)`],
     ['Closing cash & mobile money', f(cf.closing)], ['Total assets', f(bs.totalAssets)], ['Total liabilities', f(bs.totalLiabilities)],
     ['PROFIT & LOSS', B], ['Sales (excl. VAT)', f(pl.sales)], ['Less: sales returns', f(-pl.returns)], ['Cost of goods sold', f(pl.cogs)], ...pl.opex.map((o) => [o.name, f(o.amount)]),
-    ['Stock write-offs & damaged returns', f(pl.shrinkage)], ['Till over/short', f(pl.cashShort)], ['Loan interest', f(pl.interest)], [pl.net >= 0 ? 'NET PROFIT' : 'NET LOSS', f(pl.net)],
+    ...pl.other.filter(([, v]) => v).map(([l, v]) => [l, f(v)]), [pl.net >= 0 ? 'NET PROFIT' : 'NET LOSS', f(pl.net)],
     ['BALANCE SHEET', B], ...bs.assets.map((r) => [`${r.code} ${r.name}`, f(r.amount)]), ['Total assets', f(bs.totalAssets)], ...bs.liabilities.map((r) => [`${r.code} ${r.name}`, f(r.amount)]), ['Total liabilities', f(bs.totalLiabilities)],
     ...bs.equity.map((r) => [r.name, f(r.amount)]), ['Total equity', f(bs.totalEquity)],
     ['CASH FLOW', B], ['Opening cash & mobile money', f(cf.opening)], ...cf.rows.map((r) => [r.label, f(r.amount)]), ['Closing cash & mobile money', f(cf.closing)],

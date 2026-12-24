@@ -42,7 +42,7 @@ async function run(op, biz, args, { id, label, replaces }) {
 const opId = () => crypto.randomUUID();
 const at = (biz, a) => ({ branchId: biz.branchId || 'main', ...a });   // remember WHERE it was done, not where the person is at sync time
 
-export const receiveGoods = (biz, a) => run('receiveGoods', biz, at(biz, a), { id: a.grnId, label: 'Restock' });
+export const receiveGoods = (biz, a) => run('receiveGoods', biz, at(biz, { receivedAt: Date.now(), ...a }), { id: a.grnId, label: 'Restock' });
 export const adjustStock = (biz, a) => {
   const x = at(biz, a);
   return run('adjustStock', biz, x, { id: x.adjId, label: 'Stock change', ...(x.reason === 'Stock count' && { replaces: `count_${x.branchId}_${x.productId}` }) });

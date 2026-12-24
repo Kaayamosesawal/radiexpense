@@ -25,6 +25,21 @@ export const ACCOUNTS = {
   SAVINGS:         { code: '1050', name: 'Savings Account',         type: 'ASSET' },
   LOANS:           { code: '2200', name: 'Loans Payable',           type: 'LIABILITY' },
   INTEREST:        { code: '6100', name: 'Interest Expense',        type: 'EXPENSE' },
+  // Long-term assets, owner's equity and year-end style adjustments
+  LAND:             { code: '1500', name: 'Land',                          type: 'ASSET' },
+  BUILDINGS:        { code: '1510', name: 'Buildings',                     type: 'ASSET' },
+  MACHINERY:        { code: '1520', name: 'Machinery & Equipment',         type: 'ASSET' },
+  VEHICLES:         { code: '1530', name: 'Vehicles',                      type: 'ASSET' },
+  FURNITURE:        { code: '1540', name: 'Furniture & Computers',         type: 'ASSET' },
+  ACC_DEPRECIATION: { code: '1590', name: 'Less: Accumulated Depreciation', type: 'ASSET' },
+  ACCRUED:          { code: '2300', name: 'Unpaid Bills',                  type: 'LIABILITY' },
+  ASSET_PAYABLE:    { code: '2400', name: 'Owed for Assets',               type: 'LIABILITY' },
+  DRAWINGS:         { code: '3100', name: 'Owner Drawings',                type: 'EQUITY' },
+  REVALUATION:      { code: '3200', name: 'Revaluation Surplus',           type: 'EQUITY' },
+  ASSET_GAIN:       { code: '4200', name: 'Gain on Assets',                type: 'REVENUE' },
+  DEPRECIATION:     { code: '6200', name: 'Depreciation',                  type: 'EXPENSE' },
+  BAD_DEBT:         { code: '6300', name: 'Bad Debts',                     type: 'EXPENSE' },
+  ASSET_LOSS:       { code: '6400', name: 'Loss on Assets',                type: 'EXPENSE' },
 };
 
 /** code → account, for reports (sorted by code). */

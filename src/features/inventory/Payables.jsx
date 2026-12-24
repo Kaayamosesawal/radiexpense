@@ -7,6 +7,7 @@ import { daysLeft, fmtDate } from '../../lib/inventoryAnalytics.js';
 import { Alert, Chip, Field, Modal, btn, inputCls } from '../../components/ui.jsx';
 import { PAY_METHODS } from './RestockModal.jsx';
 import { describeQty } from '../../lib/pricing.js';
+import StockPurchases from '../books/StockPurchases.jsx';
 
 const TONE = { PAID: 'green', PARTIAL: 'amber', UNPAID: 'red' };
 const newPayId = () => `pay_${Date.now().toString(36)}${(globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2)).replace(/-/g, '').slice(0, 8)}`;
@@ -53,6 +54,7 @@ export default function Payables({ biz }) {
       </div>
       {!!settled.length && <button className="text-sm font-bold underline" onClick={() => setShowPaid(!showPaid)}>{showPaid ? 'Hide settled purchases' : `Show settled purchases (${settled.length})`}</button>}
       {!canPay && !!owing.length && <p className="text-xs text-gray-500">Only the owner, a manager or an accountant can record supplier payments.</p>}
+      <StockPurchases biz={biz} />
       {paying && <PayModal biz={biz} purchase={paying} onClose={() => setPaying(null)} onDone={(t) => { setPaying(null); setMsg(t); }} />}
     </div>);
 }

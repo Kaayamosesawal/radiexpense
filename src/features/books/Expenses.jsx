@@ -5,6 +5,7 @@ import { EXPENSE_CATEGORIES, TENDERS } from '../../lib/booksLedger.js';
 import { exportExpenses } from '../../lib/booksPdf.js';
 import { Alert, Chip, Field, btn, inputCls } from '../../components/ui.jsx';
 import { Card, Empty, fmt, f, today, ugx } from './booksUi.jsx';
+import StockPurchases from './StockPurchases.jsx';
 
 const BLANK = { date: today(), category: 'Rent', amount: '', method: 'cash', supplier: '', note: '', vat: '', efrisInvoiceNo: '' };
 
@@ -42,6 +43,8 @@ export default function Expenses({ biz, books, range }) {
           <button className={btn.primary} disabled={busy || !owed || !pay.amount}>Pay supplier</button>
         </form>
       </Card>
+
+      <StockPurchases biz={biz} range={range} />
 
       <Card title={`Expenses this period · ${ugx(total)}`} action={<button className={btn.outline} disabled={!exps.items.length} onClick={() => exportExpenses(biz, range, exps.items)}>Export PDF</button>}>
         {!exps.items.length && <Empty>{exps.loading ? 'Loading…' : 'No expenses in this period.'}</Empty>}
