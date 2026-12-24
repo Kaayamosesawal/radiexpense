@@ -38,8 +38,11 @@ export async function createProfile(user, profile) {
   await setDoc(doc(db, 'users', user.uid), {
     ...profile, plan: 'free', planStatus: 'free', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
   });
-  post('/api/send-verification-email', { fullName: profile.fullName });
-  post('/api/send-welcome-email', { fullName: profile.fullName, businessName: profile.businessName });
+  // `mail` lets a caller that is about to reload the page wait for the emails to be queued.
+  return { mail: Promise.all([
+    post('/api/send-verification-email', { fullName: profile.fullName }),
+    post('/api/send-welcome-email', { fullName: profile.fullName, businessName: profile.businessName }),
+  ]) };
 }
 
 /** Resolves true if the email was queued, false if the server could not be reached or refused (e.g. too many requests). */

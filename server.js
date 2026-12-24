@@ -11,6 +11,7 @@ import { registerSubscriptionWebhook, registerClaimRoutes } from './server/subsc
 import { registerBillingRoutes, startBillingWorker } from './server/billing.js';
 import { startEfrisWorker } from './server/efris.js';
 import { registerAdminRoutes } from './server/admin.js';
+import { registerAnnouncementRoutes } from './server/announcements.js';
 import { securityHeaders, rateLimit } from './server/security.js';
 import { TIERS, limitsFor, isProActive } from './shared/tiers.js';
 import { MODULES, validRoles } from './shared/teamAccess.js';
@@ -98,11 +99,15 @@ app.use('/api', rateLimit({ windowMs: 60_000, max: 120 }));
 app.use(['/api/send-verification-email', '/api/send-welcome-email', '/api/subscription/claim'], rateLimit({ windowMs: 10 * 60_000, max: 5, message: 'Too many emails requested. Try again later.' }));
 // Pay webhook needs the RAW body for its HMAC check, so it must come before express.json().
 registerSubscriptionWebhook(app, db, { onActivated: notifyActivated });
+// Admin notices may carry an image, so only these two routes accept a larger body.
+app.use(['/api/admin/announcements', '/api/admin/broadcast'], express.json({ limit: '500kb' }));
 app.use(express.json({ limit: '32kb' }));
 // This server does emails, subscription payments and account admin only.
 // Products, stock, sales and books are written by the app straight to Firestore (see firestore.rules).
 registerClaimRoutes(app, { db, authAdmin, onClaim: notifyClaim });
 registerAdminRoutes(app, { db, authAdmin, onActivated: notifyActivated });
+registerAnnouncementRoutes(app, { db, authAdmin, resend, from: process.env.RESEND_FROM_EMAIL || 'RadiExpense <radiexpense@slirus.com>',
+  publicUrl: process.env.PUBLIC_API_URL || process.env.RENDER_EXTERNAL_URL || `http://localhost:${process.env.PORT || 4000}` });
 startEfrisWorker(db);
 const billing = { db, authAdmin, resend, from: process.env.RESEND_FROM_EMAIL || 'RadiExpense <radiexpense@slirus.com>', adminEmail: process.env.ADMIN_EMAIL || 'slirushub@gmail.com' };
 registerBillingRoutes(app, billing);
@@ -539,7 +544,7 @@ function buildStaffPasswordResetEmailHtml({ name, email, password, role, busines
 }
 
 /** Builds the HTML body for the "you were removed" notice. */
-function buildStaffRemovedEmailHtml({ name, businessName }) {
+function buildStaffRemovedEmailHtml({ name, businessName, keepsLogin }) {
   const firstName = (name || '').trim().split(' ')[0] || 'there';
   return `
     <!DOCTYPE html>
@@ -550,7 +555,7 @@ function buildStaffRemovedEmailHtml({ name, businessName }) {
       <tr><td align="center">
     <div style="max-width:520px;margin:0 auto;background:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #e5e7eb;padding:32px;">
       <p style="font-size:15px;color:#374151;">Hi ${firstName},</p>
-      <p style="font-size:14px;color:#6B7280;line-height:1.7;">Your RadiExpense access for <strong>${businessName}</strong> has been removed and your login is no longer active. If this seems wrong, please contact ${businessName} directly.</p>
+      <p style="font-size:14px;color:#6B7280;line-height:1.7;">Your RadiExpense access for <strong>${businessName}</strong> has been removed${keepsLogin ? '. Your login still works for your own business.' : ' and your login is no longer active.'} If this seems wrong, please contact ${businessName} directly.</p>
     </div>
     </td></tr></table></body></html>`;
 }
@@ -787,6 +792,9 @@ app.post('/api/create-staff-account', requireUser, async (req, res) => {
   }
 });
 
+// A team member may also own a business on the same login. The employer must never reset, rename or delete that login.
+const hasOwnBusiness = async (uid) => (await db.collection('users').doc(uid).get()).exists;
+
 // The signed-in caller must be the employer of the staff login named in the request.
 async function requireMyStaff(req, res, next) {
   const authUid = String(req.body?.authUid || '');
@@ -802,6 +810,7 @@ async function requireMyStaff(req, res, next) {
 // Body: { authUid }
 app.post('/api/reset-staff-password', requireUser, requireMyStaff, async (req, res) => {
   const { authUid, name } = req.staff; const role = roleLabel(req.staff.roles || LEGACY_ROLES[req.staff.role] || []);
+  if (await hasOwnBusiness(authUid)) return res.status(409).json({ error: 'This person also runs their own business on this login, so only they can reset the password (“Forgot password?”).' });
   const password = generatePassword();
   try {
     const { email } = await authAdmin.updateUser(authUid, { password });
@@ -830,7 +839,7 @@ app.post('/api/update-staff-access', requireUser, requireMyStaff, async (req, re
     batch.update(db.collection('staffLinks').doc(authUid), { roles, role: legacyRole(roles), ...(name && { name }) });
     if (staffId) batch.update(db.collection('staff').doc(staffId), { roles, role: roleLabel(roles), ...(name && { name }) });
     await batch.commit();
-    if (name) await authAdmin.updateUser(authUid, { displayName: name });
+    if (name && !(await hasOwnBusiness(authUid))) await authAdmin.updateUser(authUid, { displayName: name });
     await auditTeam(req.user.uid, req.owner, 'TEAM_UPDATE', `Changed ${name || oldName}: access = ${roleLabel(roles)}`);
     res.json({ success: true });
   } catch (err) {
@@ -845,11 +854,12 @@ app.post('/api/delete-staff-account', requireUser, requireMyStaff, async (req, r
   const { authUid, name, staffId } = req.staff;
   try {
     const email = (await authAdmin.getUser(authUid).catch(() => null))?.email;
-    await authAdmin.deleteUser(authUid).catch((e) => { if (e.code !== 'auth/user-not-found') throw e; });
+    const keepsLogin = await hasOwnBusiness(authUid);
+    if (!keepsLogin) await authAdmin.deleteUser(authUid).catch((e) => { if (e.code !== 'auth/user-not-found') throw e; });
     await db.collection('staffLinks').doc(authUid).delete();
     if (staffId) await db.collection('staff').doc(staffId).delete();
     await auditTeam(req.user.uid, req.owner, 'TEAM_DELETE', `Deleted account of ${name}${email ? ` (${email})` : ''}`);
-    if (email) await sendMail(email, 'Your RadiExpense access was removed', buildStaffRemovedEmailHtml({ name: esc(name), businessName: esc(req.businessName) })).catch(logMail);
+    if (email) await sendMail(email, 'Your RadiExpense access was removed', buildStaffRemovedEmailHtml({ name: esc(name), businessName: esc(req.businessName), keepsLogin })).catch(logMail);
     res.json({ success: true });
   } catch (err) {
     console.error('[Staff] ❌ delete-staff-account failed:', err.message);
@@ -901,7 +911,7 @@ app.post('/api/delete-account', verifyAdminRequest, async (req, res) => {
     for (const staffDoc of staffSnap.docs) {
       const staff = staffDoc.data();
       if (staff.authUid) {
-        await authAdmin.deleteUser(staff.authUid).catch(err => {
+        if (!(await hasOwnBusiness(staff.authUid))) await authAdmin.deleteUser(staff.authUid).catch(err => {
           if (err.code !== 'auth/user-not-found') console.warn(`[Delete] staff auth delete failed (${staff.authUid}):`, err.message);
         });
         await db.collection('staffLinks').doc(staff.authUid).delete().catch(() => {});
@@ -929,8 +939,9 @@ app.post('/api/delete-account', verifyAdminRequest, async (req, res) => {
     // 4. The account doc itself.
     await db.collection('users').doc(uid).delete();
 
-    // 5. The owner's own Firebase Auth login.
-    await authAdmin.deleteUser(uid).catch(err => {
+    // 5. The owner's own Firebase Auth login, kept if they also work for another business.
+    const employed = (await db.collection('staffLinks').doc(uid).get()).exists;
+    if (!employed) await authAdmin.deleteUser(uid).catch(err => {
       if (err.code !== 'auth/user-not-found') throw err;
     });
 

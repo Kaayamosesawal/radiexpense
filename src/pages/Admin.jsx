@@ -6,6 +6,7 @@ import { api } from '../lib/business.js';
 import { db } from '../firebase/config.js';
 import { useLive } from '../hooks/useLive.js';
 import { printPdf } from '../lib/pdf.js';
+import AdminNotify from '../features/announcements/AdminNotify.jsx';
 import { METAL } from '../features/billing/Upgrade.jsx';
 import { TIERS, typeLabels } from '../../shared/tiers.js';
 import { Alert, Chip, Modal, btn, inputCls } from '../components/ui.jsx';
@@ -31,7 +32,7 @@ function Portal({ email }) {
   const pending = useLive(() => query(collection(db, 'subscriptionClaims'), where('status', '==', 'pending')), []);
   const [unfinished, setUnfinished] = useState([]);
   const [tab, setTab] = useState('all'); const [search, setSearch] = useState('');
-  const [viewing, setViewing] = useState(null); const [busy, setBusy] = useState('');
+  const [viewing, setViewing] = useState(null); const [notify, setNotify] = useState(false); const [busy, setBusy] = useState('');
   const [note, setNote] = useState({ kind: 'success', text: '' }); const [tier, setTier] = useState({});
 
   // Sign-ups with no profile exist only in Firebase Auth, so they come from the server. Optional.
@@ -41,9 +42,10 @@ function Portal({ email }) {
     const own = new Map(profiles.items.map((u) => [u.id, u])), linked = new Map(links.items.map((l) => [l.id, l]));
     const emails = new Map(staff.items.map((x) => [x.authUid, x.email])), skip = new Set(admins.items.map((x) => x.id));
     const ids = new Set([...own.keys(), ...linked.keys(), ...unfinished.map((u) => u.id)]);
-    return [...ids].filter((id) => !skip.has(id)).map((id) => {
-      const u = own.get(id), link = linked.get(id);
-      if (!u && !link) return unfinished.find((x) => x.id === id);
+    // Someone who both works for a business and owns one gets a row for each.
+    return [...ids].filter((id) => !skip.has(id)).flatMap((id) => [...(own.has(id) ? [null] : []), ...(linked.has(id) ? [linked.get(id)] : []), ...(own.has(id) || linked.has(id) ? [] : [undefined])].map((link) => {
+      const u = own.get(id);
+      if (link === undefined) return unfinished.find((x) => x.id === id);
       const business = (link ? own.get(link.ownerUid) : u) || {};     // staff share the owner's plan
       return {
         id, kind: link ? 'staff' : 'owner', role: link?.role || 'owner',
@@ -51,7 +53,7 @@ function Portal({ email }) {
         businessName: business.businessName, businessType: business.businessType, businessTypes: business.businessTypes, plan: business.plan || 'free', tier: business.tier || null,
         planStatus: business.planStatus, planExpiresAt: toMs(business.planExpiresAt), suspended: !!business.suspended, createdAt: toMs(u?.createdAt || link?.createdAt),
       };
-    }).sort((x, y) => (y.createdAt || 0) - (x.createdAt || 0));
+    })).sort((x, y) => (y.createdAt || 0) - (x.createdAt || 0));
   }, [profiles.items, links.items, staff.items, admins.items, unfinished]);
   const claims = [...pending.items].sort((x, y) => x.createdAt - y.createdAt);
   const loading = profiles.loading;
@@ -98,7 +100,10 @@ function Portal({ email }) {
     <div className="mx-auto max-w-5xl space-y-4 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div><h1 className="text-xl font-black">Admin portal</h1><p className="break-all text-sm text-gray-500">{email}</p></div>
-        <button className={btn.primary} disabled={loading || !users.length} onClick={exportList}>Export PDF ({users.length})</button>
+        <div className="flex flex-wrap gap-2">
+          <button className={btn.primary} onClick={() => setNotify(true)}>📣 Send notification</button>
+          <button className={btn.outline} disabled={loading || !users.length} onClick={exportList}>Export PDF ({users.length})</button>
+        </div>
       </div>
       <div className="flex flex-wrap gap-2">
         {TABS.map(([k, l, n]) => <button key={k} onClick={() => setTab(k)} className={tab === k ? btn.primary : btn.outline}>{l} ({n})</button>)}
@@ -124,7 +129,7 @@ function Portal({ email }) {
           <table className="w-full min-w-[58rem] text-left text-sm">
             <thead className="text-xs uppercase text-gray-400"><tr>{['User', 'Business', 'Role', 'Plan', 'Expires', 'Registered', 'Actions'].map((h) => <th key={h} className="p-3">{h}</th>)}</tr></thead>
             <tbody>{rows.map((u) => (
-              <tr key={u.id} onClick={() => setViewing(u)} className="cursor-pointer border-t hover:bg-orange-50">
+              <tr key={`${u.id}_${u.kind}`} onClick={() => setViewing(u)} className="cursor-pointer border-t hover:bg-orange-50">
                 <td className="p-3"><button className="text-left font-bold">{u.fullName || u.email}</button><span className="block text-xs text-gray-500">{u.email}</span></td>
                 <td className="p-3">{u.businessName || '—'}{u.suspended && <span className="ml-1"><Chip tone="red">Suspended</Chip></span>}</td>
                 <td className="p-3 capitalize">{u.kind === 'incomplete' ? 'Setup unfinished' : u.role}</td>
@@ -142,6 +147,8 @@ function Portal({ email }) {
               </tr>))}</tbody>
           </table>
         </div>)}
+
+      {notify && <AdminNotify onClose={() => setNotify(false)} />}
 
       {viewing && (
         <Modal title={viewing.businessName || viewing.fullName || viewing.email} onClose={() => setViewing(null)}>

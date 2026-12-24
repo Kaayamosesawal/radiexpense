@@ -5,6 +5,8 @@ import { Link } from 'react-router-dom';
 import { useBusiness } from '../lib/business.js';
 import { useLive, ugx } from '../hooks/useLive.js';
 import { Alert } from '../components/ui.jsx';
+import { useAuth } from '../hooks/useAuth.jsx';
+import Announcements from '../features/announcements/Banner.jsx';
 import SalesTrend from '../features/dashboard/SalesTrend.jsx';
 
 const Card = ({ label, value, sub, accent }) => (
@@ -42,6 +44,7 @@ function History({ owner }) {
 
 export default function Dashboard() {
   const biz = useBusiness(); const o = biz.ownerUid;
+  const { isStaff, hasOwn } = useAuth();
   const day = new Date(); day.setHours(0, 0, 0, 0);
   const sales = useLive(() => o && query(collection(db, 'sales'), where('uid', '==', o), where('createdAt', '>=', day.getTime()), orderBy('createdAt', 'desc'), limit(500)), [o]);
   const products = useLive(() => o && query(collection(db, 'products'), where('uid', '==', o)), [o]);
@@ -67,6 +70,8 @@ export default function Dashboard() {
     <div className="space-y-4 p-4">
       <div><h1 className="text-xl font-black">Hello{biz.owner?.fullName ? `, ${biz.owner.fullName.split(' ')[0]}` : ''} 👋</h1>
         <p className="text-sm text-gray-500">{today.toLocaleDateString('en-UG', { dateStyle: 'full' })}</p></div>
+      <Announcements uid={biz.uid} />
+      {isStaff && !hasOwn && <Link to="/new-business" className="block rounded-3xl border-2 border-orange-200 bg-white p-4 text-sm font-black">🏪 Have your own business too? Create your own account →</Link>}
       <Alert>{biz.error || sales.error}</Alert>
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <Card accent label="Sales today" value={ugx(total)} sub={`${sales.items.length} sale${sales.items.length === 1 ? '' : 's'}`} />

@@ -1,4 +1,4 @@
- // Shared by the React app (UI gating) and the Node server (real enforcement).
+// Shared by the React app (UI gating) and the Node server (real enforcement).
 import { PLANS, planOf } from './plans.js';
 import { MAX_TEAM, MODULES, has } from './teamAccess.js';
 

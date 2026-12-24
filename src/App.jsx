@@ -6,6 +6,7 @@ import { useAuth } from './hooks/useAuth.jsx';
 import { logout } from './firebase/accounts.js';
 import RequireAuth from './components/RequireAuth.jsx';
 import { can } from '../shared/tiers.js';
+import { switchWorkspace } from './lib/workspace.js';
 import { useBusiness } from './lib/business.js';
 
 const Authentication = lazy(() => import('./pages/Authentication.jsx'));
@@ -16,6 +17,7 @@ const ShiftsPage = lazy(() => import('./pages/ShiftsPage.jsx'));
 const InventoryPage = lazy(() => import('./pages/InventoryPage.jsx'));
 const LedgerPage = lazy(() => import('./pages/LedgerPage.jsx'));
 const AccountProfile = lazy(() => import('./pages/AccountProfile.jsx'));
+const NewBusiness = lazy(() => import('./pages/Authentication.jsx').then((m) => ({ default: m.NewBusiness })));
 const Admin = lazy(() => import('./pages/Admin.jsx'));
 
 const NAV = [
@@ -72,7 +74,7 @@ function MobileNav({ items, link }) {
 }
 
 function Shell() {
-  const { role, profile, isAdmin, isPro } = useAuth(); const { pathname } = useLocation();
+  const { user, role, profile, isAdmin, isPro, isStaff, employed, hasOwn, ownerUid } = useAuth(); const { pathname } = useLocation();
   const biz = useBusiness();
   const sector = biz.loading ? null : biz.sector;          // unknown while loading: sector-only modules stay hidden
   // Admin accounts get the Admin portal only: one menu button, and every other page leads back to it.
@@ -88,6 +90,7 @@ function Shell() {
           {isPro && !isAdmin && <span className="ml-2 rounded-full bg-radi-orange px-2 py-0.5 align-middle text-xxs font-black text-white">PRO</span>}</p>
         <nav className="hidden gap-1 md:flex">{items.map((n) => <NavLink key={n.to} to={n.to} end={n.end} className={link}><span>{n.icon}</span>{n.label}</NavLink>)}</nav>
         <div className="flex items-center gap-3"><span className="hidden max-w-[10rem] truncate text-xs text-gray-500 sm:block">{profile?.businessName}</span>
+          {employed && hasOwn && <button type="button" onClick={() => switchWorkspace(user.uid, isStaff ? 'own' : 'staff', ownerUid)} className="rounded-full border-2 border-orange-200 bg-white px-3 py-1.5 text-xs font-black text-radi-orange">⇄ {isStaff ? 'My business' : 'Work account'}</button>}
           <button onClick={logout} className={btn.logout}><LogOut size={14} aria-hidden="true" />Log out</button></div>
       </header>
       <main className="mx-auto max-w-5xl"><Suspense fallback={<p className="p-6 text-sm text-gray-500">Loading…</p>}><Outlet /></Suspense></main>
@@ -100,6 +103,7 @@ export default function App() {
     <Suspense fallback={<p className="p-6 text-sm text-gray-500">Loading…</p>}>
       <Routes>
         <Route path="/login" element={<Authentication />} />
+        <Route path="/new-business" element={<NewBusiness />} />
         <Route path="/admin" element={<RequireAuth admin><Shell /></RequireAuth>}><Route index element={<Admin />} /></Route>
         <Route element={<RequireAuth><Shell /></RequireAuth>}>
           <Route index element={<Dashboard />} />

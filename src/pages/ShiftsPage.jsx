@@ -1,3 +1,4 @@
+import { saleQueueKey } from '../lib/workspace.js';
 import { useEffect, useState } from 'react';
 import { addDoc, collection, getDocs, orderBy, query, where } from 'firebase/firestore';
 import { db } from '../firebase/config.js';
@@ -66,7 +67,7 @@ function Handover({ biz }) {
 
   async function close() {
     if (form.counted === '') return setMsg('Count the drawer and enter the amount');
-    const saleQueue = JSON.parse(localStorage.getItem('radi.saleQueue') || '[]');
+    const saleQueue = JSON.parse(localStorage.getItem(saleQueueKey(biz.ownerUid)) || '[]');
     if (!navigator.onLine || saleQueue.length) {
       return setMsg('Connect to the internet and let all sales sync first (open POS), then close the shift.');
     }

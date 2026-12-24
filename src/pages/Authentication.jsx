@@ -3,6 +3,7 @@ import { Navigate, useLocation } from 'react-router-dom';
 import { LogIn, LogOut } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth.jsx';
 import { authMessage, lockRemainingMs, login, logout, register, createProfile, resendVerification, resetPassword } from '../firebase/accounts.js';
+import { switchWorkspace } from '../lib/workspace.js';
 import { SECTORS } from '../../shared/tiers.js';
 import BusinessPicker from '../components/BusinessPicker.jsx';
 import { Alert, Field, btn, inputCls } from '../components/ui.jsx';
@@ -63,7 +64,7 @@ function LoginForm() {
 const EMPTY = { fullName: '', businessName: '', phone: '', address: '', district: '', tin: '', brn: '' };
 
 // existingUser: a login whose profile was never saved finishes registration here
-function RegisterForm({ existingUser, onSubmitting }) {
+function RegisterForm({ existingUser, onSubmitting, onCreated }) {
   const [form, setForm] = useState(EMPTY); const [email, setEmail] = useState('');
   const [password, setPassword] = useState(''); const [confirm, setConfirm] = useState('');
   const [agree, setAgree] = useState(false); const [error, setError] = useState(''); const [busy, setBusy] = useState(false);
@@ -93,7 +94,10 @@ function RegisterForm({ existingUser, onSubmitting }) {
     profile.brn = profile.brn.toUpperCase();
     profile.businessType = types[0]; profile.businessTypes = types;
     profile.termsAcceptedAt = Date.now(); profile.termsVersion = TERMS_VERSION;
-    try { existingUser ? await createProfile(existingUser, { ...profile, email: existingUser.email }) : await register(email, password, profile); }
+    try {
+      if (!existingUser) await register(email, password, profile);
+      else { const { mail } = await createProfile(existingUser, { ...profile, email: existingUser.email }); if (onCreated) { await mail; onCreated(); } }
+    }
     catch (err) { setError(authMessage(err)); setBusy(false); onSubmitting(false); }
   };
 
@@ -134,7 +138,23 @@ function RegisterForm({ existingUser, onSubmitting }) {
     </form>);
 }
 
-function VerifyEmail({ user }) {
+/** A team member opens their own business on the same login, and keeps their job. */
+export function NewBusiness() {
+  const { user, employed, hasOwn, ownerUid, loading } = useAuth(); const [submitting, setSubmitting] = useState(false);
+  if (loading) return <p className="p-6 text-sm text-gray-500">Loading…</p>;
+  if (!submitting && (!employed || hasOwn)) return <Navigate to="/" replace />;
+  return (
+    <div className="mx-auto max-w-xl space-y-3 p-4">
+      <a href="/" className="text-sm font-bold text-radi-orange underline">← Back</a>
+      <h1 className="text-xl font-black">Create your own business</h1>
+      <p className="text-sm text-gray-500">You keep your work account. Use the switch button at the top to move between the two.</p>
+      <div className="rounded-3xl bg-white p-5 shadow-premium">
+        <RegisterForm existingUser={user} onSubmitting={setSubmitting} onCreated={() => switchWorkspace(user.uid, 'own', ownerUid)} />
+      </div>
+    </div>);
+}
+
+function VerifyEmail({ user, onBack }) {
   const [msg, setMsg] = useState('');
   return (
     <div className="space-y-3 text-center">
@@ -142,12 +162,13 @@ function VerifyEmail({ user }) {
       <Alert kind="success">{msg}</Alert>
       <button className={`${btn.primary} w-full`} onClick={async () => { await user.reload(); await user.getIdToken(true); window.location.reload(); }}>I’ve verified — continue</button>
       <button className={`${btn.outline} w-full`} onClick={() => { resendVerification(user); setMsg('Verification email sent again. Check spam too.'); }}>Resend email</button>
+      {onBack && <button className={`${btn.outline} w-full`} onClick={onBack}>Back to my work account</button>}
       <button className={btn.logout} onClick={logout}><LogOut size={14} aria-hidden="true" />Log out and use another account</button>
     </div>);
 }
 
 export default function Authentication() {
-  const { user, profile, isStaff, isAdmin, verified, suspended, loading } = useAuth();
+  const { user, profile, isStaff, employed, isAdmin, verified, suspended, loading } = useAuth();
   const location = useLocation(); const [mode, setMode] = useState('login'); const [submitting, setSubmitting] = useState(false);
 
   if (!loading && user && isAdmin) return <Navigate to="/admin" replace />;
@@ -160,7 +181,7 @@ export default function Authentication() {
     <div className="mx-auto max-w-xl p-4">
       <div className="space-y-4 rounded-3xl bg-white p-5 shadow-premium">
         <Logo title={needsVerify ? 'Verify your email' : orphan ? 'Finish setting up' : 'POS and Inventory SaaS'} />
-        {needsVerify && <VerifyEmail user={user} />}
+        {needsVerify && <VerifyEmail user={user} onBack={employed && !isStaff ? () => switchWorkspace(user.uid, 'staff') : null} />}
         {orphan && <RegisterForm existingUser={user} onSubmitting={setSubmitting} />}
         {!needsVerify && !orphan && (<>
           <div className="grid grid-cols-2 rounded-2xl bg-gray-100 p-1">

@@ -9,7 +9,7 @@ function PlanGate({ children, feature, sector, isStaff }) {
   const biz = useBusiness();
   if (biz.loading) return <p className="p-6 text-sm text-gray-500">Loading…</p>;
   if (sector && biz.sector !== sector) return <Navigate to="/" replace />;   // module belongs to the other sector
-  if (isStaff && planOf(biz) === 'free') return <p className="p-6 font-bold">Team access is off because this business is on the Free plan. Ask the owner to renew.</p>;
+  if (isStaff && planOf(biz) === 'free') return <p className="p-6 font-bold">Team access is off because this business is on the Free plan. Ask the owner to renew. <a href="/new-business" className="underline">Have your own business? Create your account.</a></p>;
   if (feature && !hasFeature(biz, feature)) {
     const need = Object.values(PLANS).find((p) => p.features.includes(feature))?.label;
     return <p className="p-6 font-bold">This page needs the {need} plan or higher. The owner can upgrade on the Profile page.</p>;

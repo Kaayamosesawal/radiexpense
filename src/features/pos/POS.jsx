@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, useCallback } from 'react';
 import { getFirestore, collection, query, where, onSnapshot } from 'firebase/firestore';
 import { recordSale, recordPayment } from '../../lib/store.js';
+import { saleQueueKey } from '../../lib/workspace.js';
 import QuantityInput from './QuantityInput.jsx';
 import DiscountInput from './DiscountInput.jsx';
 import { allocate, baseUnit, describeQty, describeTiers, discountAmount, DISCOUNT_REASONS, formatStock, plural, priceFor, sellUnits, STAFF_DISCOUNT_LIMIT_PCT } from '../../lib/pricing.js';
@@ -24,7 +25,7 @@ import { toReceipt, printReceipt, printInvoice, whatsappLink, printQuote, METHOD
 // double-post stock or journal entries.
 // Payments against an invoice work the same way: { type: 'payment', paymentId, saleId, ... },
 // paymentId is the idempotency key. Queue order is kept, so a sale always syncs before its payments.
-const QKEY = 'radi.saleQueue';
+let QKEY = 'radi.saleQueue';   // set per business inside the component
 const loadQ = () => { try { return JSON.parse(localStorage.getItem(QKEY) || '[]'); } catch { return []; } };
 const saveQ = (q) => localStorage.setItem(QKEY, JSON.stringify(q));
 const dayPlus = (n) => new Date(Date.now() + n * 864e5).toLocaleDateString('en-CA'); // YYYY-MM-DD, local time
@@ -46,7 +47,9 @@ export default function POS({ biz, branchId = biz.branchId || 'main' }) {
   const names = useStaffNames(biz);
   const [products, setProducts] = useState([]); const [q, setQ] = useState('');
   const [cart, setCart] = useState([]); const [method, setMethod] = useState('cash');
-  const [pending, setPending] = useState(loadQ().length); const [msg, setMsg] = useState(''); const [failed, setFailed] = useState('');
+  if (biz.ownerUid) QKEY = saleQueueKey(biz.ownerUid);
+  const [pending, setPending] = useState(loadQ().length);
+  useEffect(() => setPending(loadQ().length), [biz.ownerUid]); const [msg, setMsg] = useState(''); const [failed, setFailed] = useState('');
 
   useEffect(() => onSnapshot(query(collection(getFirestore(), 'products'), where('uid', '==', biz.ownerUid)),
     (s) => setProducts(s.docs.map((d) => ({ id: d.id, ...d.data() })))), [biz.ownerUid]);

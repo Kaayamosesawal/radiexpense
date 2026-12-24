@@ -1,3 +1,4 @@
+import { saleQueueKey } from '../lib/workspace.js';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { collection, doc, onSnapshot, query, setDoc, where } from 'firebase/firestore';
@@ -123,7 +124,7 @@ function Board({ biz, cfg }) {
   const now = new Date();
   const alerts = bookingAlerts(all, { today: today(), nowMinutes: now.getHours() * 60 + now.getMinutes(), rebook: cfg.rebook });
   // Sales made from a booking but still waiting to sync: don't let them be billed twice.
-  const billing = new Set(read('radi.saleQueue').map((s) => s.bookingId).filter(Boolean));
+  const billing = new Set(read(saleQueueKey(ownerUid)).map((s) => s.bookingId).filter(Boolean));
 
   const service = services.find((p) => p.id === form.productId);
   const nights = cfg.nights ? Math.min(Math.max(Math.round(Number(form.nights) || 1), 1), 90) : 0;

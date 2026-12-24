@@ -4,6 +4,8 @@ import { getAuth, onAuthStateChanged } from 'firebase/auth';
 import { getFirestore, doc, onSnapshot } from 'firebase/firestore';
 import { can, isProActive, limitsFor, roleOfLink, sectorOf, profileOf } from '../../shared/tiers.js';
 
+import { getWorkspace } from './workspace.js';
+
 export const API = import.meta.env.VITE_API_URL || 'http://localhost:4000';
 
 export async function api(path, { method = 'GET', body } = {}) {
@@ -64,7 +66,7 @@ export function useBusiness() {
       };
       subs.push(() => { ownerUnsub?.(); branchUnsub?.(); assignUnsub?.(); });
       subs.push(onSnapshot(doc(db, 'staffLinks', u.uid),
-        (d) => { link = d.exists() ? d.data() : null; watchOwner(link?.ownerUid || u.uid); },
+        (d) => { link = d.exists() && getWorkspace(u.uid) !== 'own' ? d.data() : null; watchOwner(link?.ownerUid || u.uid); },
         () => { link = null; watchOwner(u.uid); }));          // denied/missing → treat as the owner
     });
     return () => { stop(); clear(); };
