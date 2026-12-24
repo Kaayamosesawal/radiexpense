@@ -56,6 +56,7 @@ function LoginForm() {
       <Field label="Password" required><input className={inputCls} type="password" required autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} /></Field>
       <Alert kind={note.kind}>{note.text}</Alert>
       {lock > 0 && <Alert>Too many failed attempts. Try again in {Math.ceil(lock / 1000)}s.</Alert>}
+      {!navigator.onLine && <Alert>Logging in needs internet. Connect, then try again.</Alert>}
       <button type="submit" className={btn.login} disabled={busy || lock > 0}><LogIn size={18} aria-hidden="true" />{busy ? 'Signing in…' : 'Log in'}</button>
       <button type="button" className="text-sm font-bold text-radi-orange underline" onClick={forgot}>Forgot password?</button>
     </form>);

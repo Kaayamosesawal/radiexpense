@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
-import { receiveGoods } from '../../lib/store.js';
+import { receiveGoods } from '../../lib/queued.js';
 import { toIsoDate } from '../../lib/inventoryAnalytics.js';
 import { ugx } from '../../hooks/useLive.js';
 import { baseUnit, formatStock, plural, sellUnits, unitDef } from '../../lib/pricing.js';
@@ -61,7 +61,7 @@ export default function RestockModal({ biz, products, info, productId, onClose, 
     try {
       const res = await receiveGoods(biz, { grnId: grnId.current, supplier, paid, method, dueDate: owed > 0 ? due || null : null,
         lines: [{ productId: p.id, name: p.name, qty: baseQ, unitCost: Math.round(((q * c + landed) / baseQ) * 10000) / 10000, unit: U.name, unitQty: q, unitCostPerUnit: (q * c + landed) / q, ...(biz.isPro && { batch: batch.trim(), expiry: toIsoDate(expiry) }) }] });
-      onDone(res.duplicate ? 'This restock was already recorded.'
+      onDone(res.queued ? 'Restock saved on this device. Stock updates after it syncs.' : res.duplicate ? 'This restock was already recorded.'
         : `Restocked ${p.name}: +${q} ${plural(U.name, q)}${U.factor > 1 ? ` (${baseQ} ${plural(baseUnit(p), baseQ)})` : ''}. Now ${formatStock(p, newN)} in stock.${res.owed > 0 ? ` You owe ${supplier.trim()} ${ugx(res.owed)}.` : ''}`);
     } catch (x) { setError(x.message); setBusy(false); }
   };

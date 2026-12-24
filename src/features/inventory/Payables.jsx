@@ -2,7 +2,7 @@ import { collection, query, where } from 'firebase/firestore';
 import { useMemo, useRef, useState } from 'react';
 import { db } from '../../firebase/config.js';
 import { useLive, ugx } from '../../hooks/useLive.js';
-import { payPurchase } from '../../lib/store.js';
+import { payPurchase } from '../../lib/queued.js';
 import { daysLeft, fmtDate } from '../../lib/inventoryAnalytics.js';
 import { Alert, Chip, Field, Modal, btn, inputCls } from '../../components/ui.jsx';
 import { PAY_METHODS } from './RestockModal.jsx';
@@ -70,7 +70,7 @@ function PayModal({ biz, purchase, onClose, onDone }) {
     setBusy(true);
     try {
       const r = await payPurchase(biz, { payId: payId.current, purchaseId: purchase.id, amount: n, method });
-      onDone(r.duplicate ? 'This payment was already recorded.' : r.balance > 0 ? `Paid ${ugx(n)}. Still owed: ${ugx(r.balance)}.` : `Paid ${ugx(n)}. ${purchase.supplier || 'Purchase'} is fully settled.`);
+      onDone(r.queued ? 'Payment saved on this device. The balance updates after it syncs.' : r.duplicate ? 'This payment was already recorded.' : r.balance > 0 ? `Paid ${ugx(n)}. Still owed: ${ugx(r.balance)}.` : `Paid ${ugx(n)}. ${purchase.supplier || 'Purchase'} is fully settled.`);
     } catch (x) { setError(x.message); setBusy(false); }
   };
   return (

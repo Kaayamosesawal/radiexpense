@@ -2,6 +2,7 @@
 // document AND its balanced journal entry in ONE atomic commit, so the books can never drift from the records.
 import { collection, doc, runTransaction, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
 import { db } from '../firebase/config.js';
+import { commit } from './offline.js';
 import { can } from '../../shared/tiers.js';
 import * as L from '../../shared/ledger.js';
 import * as B from './booksLedger.js';
@@ -25,32 +26,33 @@ export async function recordExpense(biz, f) {
   const je = B.expenseJournal({ uid, expId: e.id, amount, vat, category, method: f.method, actor: actor(biz) });
   w.set(e, { uid, branchId: biz.branchId || 'main', date: at, amount, vat, category, note: String(f.note || '').trim().slice(0, 200), supplier: String(f.supplier || '').trim().slice(0, 80), method: f.method || 'cash',
     efrisInvoiceNo: String(f.efrisInvoiceNo || '').trim().slice(0, 40), journalId: je.id, createdBy: biz.uid, createdAt: Date.now() });
-  post(w, je, at); await w.commit(); return { id: e.id };
+  post(w, je, at); await commit(w.commit(), 'An expense'); return { id: e.id };
 }
 
 /** Pays down what you owe suppliers (goods received on credit sit in Accounts Payable until paid). */
 export async function paySupplier(biz, { amount, method = 'cash', date }) {
   need(biz); const a = money(amount), at = open(biz, dateMs(date)), id = `pay_${Date.now()}`, w = writeBatch(db);
-  post(w, B.supplierPaymentJournal({ uid: biz.ownerUid, payId: id, amount: a, method, actor: actor(biz) }), at); await w.commit(); return { id };
+  post(w, B.supplierPaymentJournal({ uid: biz.ownerUid, payId: id, amount: a, method, actor: actor(biz) }), at); await commit(w.commit(), 'A supplier payment'); return { id };
 }
 
 export const saveBudget = (biz, month, items) => {
   need(biz); const clean = Object.fromEntries(Object.entries(items).map(([k, v]) => [k, Math.max(Math.round(Number(v) || 0), 0)]).filter(([, v]) => v > 0));
-  return setDoc(ref('budgets', `${biz.ownerUid}_${month}`), { uid: biz.ownerUid, month, items: clean, updatedAt: Date.now() });
+  return commit(setDoc(ref('budgets', `${biz.ownerUid}_${month}`), { uid: biz.ownerUid, month, items: clean, updatedAt: Date.now() }), 'The budget');
 };
 
 // ── Savings goals ───────────────────────────────────────────────────────────
 export async function createSavingsGoal(biz, { name, target }) {
   need(biz); const n = String(name || '').trim(); if (n.length < 2) throw err(400, 'Name the goal.');
-  const d = ref('savings'); await setDoc(d, { uid: biz.ownerUid, name: n, target: Math.max(Math.round(Number(target) || 0), 0), balance: 0, history: [], createdAt: Date.now() }); return { id: d.id };
+  const d = ref('savings'); await commit(setDoc(d, { uid: biz.ownerUid, name: n, target: Math.max(Math.round(Number(target) || 0), 0), balance: 0, history: [], createdAt: Date.now() }), 'The savings goal'); return { id: d.id };
 }
-export async function moveSavings(biz, { goalId, amount, deposit, method = 'cash' }) {
-  need(biz); const a = money(amount), uid = biz.ownerUid, moveId = `sv_${Date.now()}`;
+export async function moveSavings(biz, { goalId, amount, deposit, method = 'cash', moveId = `sv_${Date.now()}` }) {
+  need(biz); const a = money(amount), uid = biz.ownerUid;
   await runTransaction(db, async (tx) => {
     const g = ref('savings', goalId), s = await tx.get(g);
     if (!s.exists() || s.data().uid !== uid) throw err(404, 'Savings goal not found.');
-    const d = s.data(); if (!deposit && a > d.balance) throw err(400, `Only UGX ${d.balance.toLocaleString()} is saved in this goal.`);
-    tx.update(g, { balance: d.balance + (deposit ? a : -a), history: [{ at: Date.now(), amount: deposit ? a : -a, method, by: biz.uid }, ...(d.history || [])].slice(0, 200) });
+    const d = s.data(); if (d.history?.some((h) => h.id === moveId)) return;   // already posted
+    if (!deposit && a > d.balance) throw err(400, `Only UGX ${d.balance.toLocaleString()} is saved in this goal.`);
+    tx.update(g, { balance: d.balance + (deposit ? a : -a), history: [{ id: moveId, at: Date.now(), amount: deposit ? a : -a, method, by: biz.uid }, ...(d.history || [])].slice(0, 200) });
     post(tx, B.savingsJournal({ uid, moveId, amount: a, deposit, method, goal: d.name, actor: actor(biz) }));
   });
 }
@@ -86,19 +88,21 @@ export async function createLoan(biz, f) {
     w.set(e, { uid, date: startAt, amount: fee, vat: 0, category: B.LOAN_FEE_CATEGORY, note: `Upfront fee for loan from ${lender}`.slice(0, 200), supplier: lender.slice(0, 80), method, efrisInvoiceNo: '', journalId: je.id, createdBy: biz.uid, createdAt: Date.now() });
     post(w, je, startAt);
   }
-  await w.commit(); return { id: l.id };
+  await commit(w.commit(), 'A loan'); return { id: l.id };
 }
 
 /**
  * Records a repayment. Pass `principal` and `interest` (they must add up to `amount`) to use the lender's own split;
  * leave them out and the split is suggested from the loan's terms (see suggestSplit in loanTerms.js).
  */
-export async function repayLoan(biz, { loanId, amount, method = 'bank', principal: p, interest: i }) {
-  need(biz); const a = money(amount), uid = biz.ownerUid, payId = `lp_${Date.now()}`;
+export async function repayLoan(biz, { loanId, amount, method = 'bank', principal: p, interest: i, payId = `lp_${Date.now()}` }) {
+  need(biz); const a = money(amount), uid = biz.ownerUid;
   return runTransaction(db, async (tx) => {
     const r = ref('loans', loanId), s = await tx.get(r);
     if (!s.exists() || s.data().uid !== uid) throw err(404, 'Loan not found.');
-    const l = s.data(), accrued = B.accruedInterest(l); let principal, interest;
+    const l = s.data(), done = l.payments?.find((x) => x.id === payId);
+    if (done) return { principal: done.principal, interest: done.interest, balance: l.balance };   // already posted
+    const accrued = B.accruedInterest(l); let principal, interest;
     if (p != null && i != null) {
       principal = Math.round(Number(p)); interest = Math.round(Number(i));
       if (!(principal >= 0 && interest >= 0) || principal + interest !== a) throw err(400, 'Principal and interest must add up to the amount paid.');
@@ -106,14 +110,14 @@ export async function repayLoan(biz, { loanId, amount, method = 'bank', principa
     if (principal > l.balance) throw err(400, `That is more than you owe. Balance UGX ${l.balance.toLocaleString()}.`);
     const balance = l.balance - principal;
     tx.update(r, { balance, lastPaymentAt: Date.now(), interestPaid: l.interestPaid + interest, principalPaid: l.principalPaid + principal, status: balance === 0 ? 'paid' : 'active',
-      payments: [{ at: Date.now(), amount: a, principal, interest, method, by: biz.uid }, ...(l.payments || [])].slice(0, 500) });
+      payments: [{ id: payId, at: Date.now(), amount: a, principal, interest, method, by: biz.uid }, ...(l.payments || [])].slice(0, 500) });
     post(tx, B.loanPaymentJournal({ uid, payId, principal, interest, method, lender: l.lender, actor: actor(biz) }));
     return { principal, interest, balance };
   });
 }
 
 /** Self-declared tax profile (VAT-registered? designated EFRIS sector?). Drives the EFRIS eligibility check. */
-export const saveTaxProfile = (biz, { vatRegistered, designatedSector }) => { if (biz.role !== 'owner') throw err(403, 'Only the owner can change tax settings.'); return updateDoc(ref('users', biz.ownerUid), { vatRegistered: !!vatRegistered, efrisSector: !!designatedSector }); };
+export const saveTaxProfile = (biz, { vatRegistered, designatedSector }) => { if (biz.role !== 'owner') throw err(403, 'Only the owner can change tax settings.'); return commit(updateDoc(ref('users', biz.ownerUid), { vatRegistered: !!vatRegistered, efrisSector: !!designatedSector }), 'The tax settings'); };
 
 // ── Adjustments and period lock ─────────────────────────────────────────────
 export async function postManualJournal(biz, f) {
@@ -121,6 +125,6 @@ export async function postManualJournal(biz, f) {
   if (!B.MANUAL_ACCOUNTS.includes(f.debit) || !B.MANUAL_ACCOUNTS.includes(f.credit) || f.debit === f.credit) throw err(400, 'Choose two different accounts.');
   if (!description) throw err(400, 'Say why you are making this entry.');
   const w = writeBatch(db);
-  post(w, L.manualEntry({ uid: biz.ownerUid, entryId: ref('journalEntries').id, debit: f.debit, credit: f.credit, amount, description, actor: actor(biz) }), at); await w.commit();
+  post(w, L.manualEntry({ uid: biz.ownerUid, entryId: ref('journalEntries').id, debit: f.debit, credit: f.credit, amount, description, actor: actor(biz) }), at); await commit(w.commit(), 'A journal entry');
 }
-export const setPeriodLock = (biz, iso) => { if (biz.role !== 'owner') throw err(403, 'Only the owner can lock periods.'); return updateDoc(ref('users', biz.ownerUid), { booksLockedTo: iso ? new Date(`${iso}T23:59:59`).getTime() : 0 }); };
+export const setPeriodLock = (biz, iso) => { if (biz.role !== 'owner') throw err(403, 'Only the owner can lock periods.'); return commit(updateDoc(ref('users', biz.ownerUid), { booksLockedTo: iso ? new Date(`${iso}T23:59:59`).getTime() : 0 }), 'The period lock'); };

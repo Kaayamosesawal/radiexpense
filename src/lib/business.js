@@ -8,6 +8,13 @@ import { getWorkspace } from './workspace.js';
 
 export const API = import.meta.env.VITE_API_URL || 'http://localhost:4000';
 
+// Used when the server's reply carries no message of its own (e.g. a hosting error page).
+const explain = (status, path) => (
+  status === 404 ? `The server at ${API} has no ${path}. Redeploy the latest server.js, server/ and shared/ folders, and check VITE_API_URL.`
+    : status === 413 ? 'That is too large to send. Use a smaller image.'
+      : status >= 502 && status <= 504 ? 'The server is starting up or down. Wait a minute and try again.'
+        : `The server could not do that (error ${status}). Check the server logs.`);
+
 export async function api(path, { method = 'GET', body } = {}) {
   const token = await getAuth().currentUser?.getIdToken();
   let res;
@@ -20,7 +27,7 @@ export async function api(path, { method = 'GET', body } = {}) {
     throw Object.assign(new Error('Can’t reach the server. Check your internet connection, or try again in a minute.'), { network: true });
   }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw Object.assign(new Error(data.error || 'Request failed'), { status: res.status, upgrade: data.upgrade });
+  if (!res.ok) throw Object.assign(new Error(data.error || data.message || explain(res.status, path)), { status: res.status, upgrade: data.upgrade });
   return data;
 }
 

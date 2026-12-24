@@ -4,6 +4,7 @@ import { btn } from './components/ui.jsx';
 import { NavLink, Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom';
 import { useAuth } from './hooks/useAuth.jsx';
 import { logout } from './firebase/accounts.js';
+import OfflineSync from './components/OfflineSync.jsx';
 import RequireAuth from './components/RequireAuth.jsx';
 import { can } from '../shared/tiers.js';
 import { switchWorkspace } from './lib/workspace.js';
@@ -93,6 +94,7 @@ function Shell() {
           {employed && hasOwn && <button type="button" onClick={() => switchWorkspace(user.uid, isStaff ? 'own' : 'staff', ownerUid)} className="rounded-full border-2 border-orange-200 bg-white px-3 py-1.5 text-xs font-black text-radi-orange">⇄ {isStaff ? 'My business' : 'Work account'}</button>}
           <button onClick={logout} className={btn.logout}><LogOut size={14} aria-hidden="true" />Log out</button></div>
       </header>
+      {!isAdmin && <OfflineSync biz={biz} />}
       <main className="mx-auto max-w-5xl"><Suspense fallback={<p className="p-6 text-sm text-gray-500">Loading…</p>}><Outlet /></Suspense></main>
       <MobileNav items={items} link={link} />
     </div>);

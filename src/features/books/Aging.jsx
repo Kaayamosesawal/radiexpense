@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { collection, limit, query, where } from 'firebase/firestore';
 import { db } from '../../firebase/config.js';
 import { useLive } from '../../hooks/useLive.js';
-import { payPurchase, recordPayment } from '../../lib/store.js';
+import { payPurchase, recordPayment } from '../../lib/queued.js';
 import { TENDERS } from '../../lib/booksLedger.js';
 import { Alert, btn, inputCls } from '../../components/ui.jsx';
 import { Card, Empty, f, ugx } from './booksUi.jsx';

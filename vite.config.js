@@ -14,8 +14,10 @@ export default defineConfig({
         // Matches the previous generateSW globPatterns so precaching
         // coverage doesn't regress.
         globPatterns: ['**/*.{js,css,html,ico,png,svg}'],
+        // Without this, large files (Firebase, Excel, PDF code) are left out and offline breaks.
+        maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
       },
-      registerType: 'autoUpdate',
+      registerType: 'prompt',   // never reload in the middle of a sale: the app offers an Update button
       // Only reference files that actually exist in public/ — an entry
       // here for a missing file causes vite-plugin-pwa to warn (and can
       // fail the build under some plugin versions). Add entries back in

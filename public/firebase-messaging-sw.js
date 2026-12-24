@@ -28,14 +28,16 @@
 // truth with the rest of the app's Firebase config.
 // Ref: https://firebase.google.com/docs/projects/api-keys
 
-import { precacheAndRoute, cleanupOutdatedCaches } from 'workbox-precaching';
-import { registerRoute } from 'workbox-routing';
+import { precacheAndRoute, cleanupOutdatedCaches, createHandlerBoundToURL } from 'workbox-precaching';
+import { registerRoute, NavigationRoute } from 'workbox-routing';
 import { CacheFirst } from 'workbox-strategies';
 import { ExpirationPlugin } from 'workbox-expiration';
 import { CacheableResponsePlugin } from 'workbox-cacheable-response';
 
-importScripts('https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js');
-importScripts('https://www.gstatic.com/firebasejs/10.12.2/firebase-messaging-compat.js');
+try {
+  importScripts('https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js');
+  importScripts('https://www.gstatic.com/firebasejs/10.12.2/firebase-messaging-compat.js');
+} catch (err) { console.warn('[firebase-messaging-sw.js] Push libraries not loaded:', err); }
 
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
@@ -46,8 +48,6 @@ const firebaseConfig = {
   appId: import.meta.env.VITE_FIREBASE_APP_ID,
 };
 
-firebase.initializeApp(firebaseConfig);
-const messaging = firebase.messaging();
 const APP_ORIGIN = self.location.origin;
 
 // =============================================================================
@@ -59,16 +59,22 @@ const APP_ORIGIN = self.location.origin;
 cleanupOutdatedCaches();
 precacheAndRoute(self.__WB_MANIFEST);
 
+// Every screen (/pos, /ledger …) is the same single page, so serve the saved index.html for all of them.
+// This is what lets a reload or a direct link work with no internet.
+registerRoute(new NavigationRoute(createHandlerBoundToURL('index.html'), {
+  denylist: [/^\/api\//, /^\/__\//, /\/[^/?]+\.[^/]+$/],   // Firebase helpers and real files go to the network
+}));
+
 // Carried over from the previous generateSW config's workbox.runtimeCaching
 // — injectManifest mode doesn't read that vite.config.js option, so it has
 // to be registered here directly to avoid silently losing font caching.
 registerRoute(
-  ({ url }) => url.origin === 'https://fonts.googleapis.com',
+  ({ url }) => url.origin === 'https://fonts.googleapis.com' || url.origin === 'https://fonts.gstatic.com',
   new CacheFirst({
     cacheName: 'google-fonts-cache',
     plugins: [
       new CacheableResponsePlugin({ statuses: [0, 200] }),
-      new ExpirationPlugin({ maxEntries: 10, maxAgeSeconds: 60 * 60 * 24 * 365 }), // 1 year
+      new ExpirationPlugin({ maxEntries: 30, maxAgeSeconds: 60 * 60 * 24 * 365 }), // 1 year
     ],
   })
 );
@@ -78,7 +84,8 @@ registerRoute(
 // never actually hand it control, so main.jsx's controllerchange-triggered
 // reload would never fire.
 self.addEventListener('activate', (event) => {
-  event.waitUntil(self.clients.claim());
+  // 'radi-v1' is left over from a short-lived sw.js; remove it.
+  event.waitUntil(Promise.all([caches.delete('radi-v1'), caches.delete('radiexpense-runtime-v1'), self.clients.claim()]));
 });
 
 // Deliberately NOT calling self.skipWaiting() unconditionally on install —
@@ -97,26 +104,33 @@ self.addEventListener('message', (event) => {
 // a push via the Admin SDK; see functions/index.js)
 // =============================================================================
 
-messaging.onBackgroundMessage((payload) => {
-  console.log('[firebase-messaging-sw.js] Background message received:', payload);
-
-  const title = payload.notification?.title || payload.data?.title || 'RadiExpense Alert';
-  const options = {
-    body: payload.notification?.body || payload.data?.body || 'You have a new finance update.',
-    icon: '/logo192.png',
-    badge: '/badge.png',
-    tag: payload.data?.type || 'general-alert',
-    renotify: true,
-    vibrate: [100, 50, 100],
-    data: { url: payload.data?.click_action || payload.fcmOptions?.link || '/' },
-    actions: [
-      { action: 'open', title: 'View' },
-      { action: 'dismiss', title: 'Dismiss' },
-    ],
-  };
-
-  self.registration.showNotification(title, options);
-});
+// Push is optional: if it can't start (unsupported browser, missing config) offline support must still install.
+try {
+  firebase.initializeApp(firebaseConfig);
+  const messaging = firebase.messaging();
+  messaging.onBackgroundMessage((payload) => {
+    console.log('[firebase-messaging-sw.js] Background message received:', payload);
+  
+    const title = payload.notification?.title || payload.data?.title || 'RadiExpense Alert';
+    const options = {
+      body: payload.notification?.body || payload.data?.body || 'You have a new finance update.',
+      icon: '/logo192.png',
+      badge: '/badge.png',
+      tag: payload.data?.type || 'general-alert',
+      renotify: true,
+      vibrate: [100, 50, 100],
+      data: { url: payload.data?.click_action || payload.fcmOptions?.link || '/' },
+      actions: [
+        { action: 'open', title: 'View' },
+        { action: 'dismiss', title: 'Dismiss' },
+      ],
+    };
+  
+    self.registration.showNotification(title, options);
+  });
+} catch (err) {
+  console.warn('[firebase-messaging-sw.js] Push notifications unavailable:', err);
+}
 
 // Focus an already-open tab instead of always spawning a new window, and
 // route it to the right in-app screen.
@@ -138,102 +152,3 @@ self.addEventListener('notificationclick', (event) => {
     })
   );
 });
-
-// =============================================================================
-// PART 3 — Runtime caching for non-precached requests, offline fallback,
-// and the offline transaction queue (from sw.js, unchanged logic — this is
-// what actually made offline mode work; precacheAndRoute above only covers
-// the exact build assets, not navigation fallback or API calls).
-// =============================================================================
-
-const RUNTIME_CACHE = 'radiexpense-runtime-v1';
-const OFFLINE_URL = '/offline.html';
-const API_PATH_PREFIX = '/api/'; // adjust to match your real API routing, if any
-
-const QUEUE_DB = 'radiexpense-offline-queue';
-const QUEUE_STORE = 'pending-transactions';
-
-self.addEventListener('fetch', (event) => {
-  const { request } = event;
-  if (request.method !== 'GET') return;
-
-  const url = new URL(request.url);
-  if (url.origin !== self.location.origin) return;
-
-  // Precached build assets are already handled by precacheAndRoute above —
-  // this only needs to cover what that doesn't: page navigations (with an
-  // offline fallback) and API calls (network-first, so live data wins
-  // whenever it's reachable).
-  if (request.mode === 'navigate') {
-    event.respondWith(networkFirst(request, OFFLINE_URL));
-    return;
-  }
-  if (url.pathname.startsWith(API_PATH_PREFIX)) {
-    event.respondWith(networkFirst(request));
-    return;
-  }
-});
-
-async function networkFirst(request, fallbackUrl) {
-  try {
-    const response = await fetch(request);
-    const cache = await caches.open(RUNTIME_CACHE);
-    cache.put(request, response.clone());
-    return response;
-  } catch (err) {
-    const cached = await caches.match(request);
-    if (cached) return cached;
-    if (fallbackUrl) return caches.match(fallbackUrl);
-    return new Response(JSON.stringify({ offline: true }), {
-      status: 503,
-      headers: { 'Content-Type': 'application/json' },
-    });
-  }
-}
-
-self.addEventListener('sync', (event) => {
-  if (event.tag === 'sync-pending-transactions') {
-    event.waitUntil(flushPendingTransactions());
-  }
-});
-
-function openQueueDb() {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open(QUEUE_DB, 1);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(QUEUE_STORE)) {
-        db.createObjectStore(QUEUE_STORE, { keyPath: 'id', autoIncrement: true });
-      }
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
-}
-
-async function flushPendingTransactions() {
-  const db = await openQueueDb();
-  const all = await new Promise((resolve, reject) => {
-    const req = db.transaction(QUEUE_STORE, 'readonly').objectStore(QUEUE_STORE).getAll();
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
-
-  for (const item of all) {
-    try {
-      const res = await fetch(`${API_PATH_PREFIX}transactions`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(item.payload),
-      });
-      if (res.ok) {
-        db.transaction(QUEUE_STORE, 'readwrite').objectStore(QUEUE_STORE).delete(item.id);
-      }
-    } catch (err) {
-      console.warn('[firebase-messaging-sw.js] Could not flush a queued transaction, will retry later.', err);
-    }
-  }
-
-  const openClients = await self.clients.matchAll({ type: 'window' });
-  openClients.forEach((client) => client.postMessage({ type: 'PENDING_SYNCED' }));
-}

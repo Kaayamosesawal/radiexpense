@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { adjustStock } from '../../lib/store.js';
+import { adjustStock } from '../../lib/queued.js';
 import { formatStock } from '../../lib/pricing.js';
 import { Alert, btn, inputCls } from '../../components/ui.jsx';
 

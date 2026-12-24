@@ -5,6 +5,7 @@ import {
 import { doc, setDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
 import { auth, db } from './config.js';
 import { api } from '../lib/business.js';
+import { commit } from '../lib/offline.js';
 
 // Resolves true/false instead of throwing, so sign-up never fails just because an email could not be queued.
 const post = (path, body) => api(path, { method: 'POST', body }).then(() => true, () => false);
@@ -24,7 +25,8 @@ export async function login(email, password) {
   catch (e) { if (['auth/invalid-credential', 'auth/wrong-password', 'auth/user-not-found'].includes(e.code)) noteFailure(); throw e; }
 }
 
-export const logout = () => signOut(auth);
+export const logout = () => (navigator.onLine || window.confirm('You are offline. If you log out, you cannot log in again until you have internet. Log out?')
+  ? signOut(auth) : Promise.resolve());
 export const resetPassword = (email) => sendPasswordResetEmail(auth, email.trim());
 
 /** Creates the login, then the business profile. New accounts always start on the Free tier. */
@@ -51,7 +53,7 @@ export const resendVerification = () => post('/api/send-verification-email', {})
 // Only identity/contact fields can be edited here — plan, tier, EFRIS etc. are server-only (see firestore.rules).
 const EDITABLE = ['fullName', 'businessName', 'businessType', 'businessTypes', 'phone', 'address', 'district', 'tin', 'brn'];
 export const updateProfile = (uid, patch) =>
-  updateDoc(doc(db, 'users', uid), { ...Object.fromEntries(EDITABLE.filter((k) => k in patch).map((k) => [k, patch[k]])), updatedAt: serverTimestamp() });
+  commit(updateDoc(doc(db, 'users', uid), { ...Object.fromEntries(EDITABLE.filter((k) => k in patch).map((k) => [k, patch[k]])), updatedAt: serverTimestamp() }), 'Your profile change');
 
 export async function changePassword(current, next) {
   const u = auth.currentUser;

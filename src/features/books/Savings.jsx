@@ -2,14 +2,15 @@ import { collection, limit, orderBy, query, where } from 'firebase/firestore';
 import { useState } from 'react';
 import { db } from '../../firebase/config.js';
 import { useLive } from '../../hooks/useLive.js';
-import { createSavingsGoal, moveSavings } from '../../lib/booksStore.js';
+import { createSavingsGoal } from '../../lib/booksStore.js';
+import { moveSavings } from '../../lib/queued.js';
 import { TENDERS } from '../../lib/booksLedger.js';
 import { Alert, Field, btn, inputCls } from '../../components/ui.jsx';
 import { Bar, Card, Empty, fmt, f, ugx } from './booksUi.jsx';
 
 function Goal({ g, biz, onMsg }) {
   const [amt, setAmt] = useState(''); const [method, setMethod] = useState('cash'); const [busy, setBusy] = useState(false);
-  const go = async (deposit) => { setBusy(true); try { await moveSavings(biz, { goalId: g.id, amount: amt, deposit, method }); setAmt(''); onMsg({ kind: 'success', text: deposit ? 'Saved. Cash moved to your savings account.' : 'Withdrawn back to cash.' }); } catch (e) { onMsg({ kind: 'error', text: e.message }); } setBusy(false); };
+  const go = async (deposit) => { setBusy(true); try { const r = await moveSavings(biz, { goalId: g.id, amount: amt, deposit, method }); setAmt(''); onMsg({ kind: 'success', text: r.queued ? 'Saved on this device. The balance updates after it syncs.' : deposit ? 'Saved. Cash moved to your savings account.' : 'Withdrawn back to cash.' }); } catch (e) { onMsg({ kind: 'error', text: e.message }); } setBusy(false); };
   return (
     <div className="space-y-2 rounded-2xl border p-3">
       <div className="flex items-center justify-between"><b>{g.name}</b><b>{ugx(g.balance)}</b></div>

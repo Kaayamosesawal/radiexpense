@@ -3,7 +3,9 @@ import { useEffect, useState } from 'react';
 import { db } from '../../firebase/config.js';
 import { listTeam } from '../../firebase/teamApi.js';
 import { useLive } from '../../hooks/useLive.js';
-import { dispatchTransfer, receiveTransfer, requestTransfer } from '../../lib/store.js';
+import { requestTransfer } from '../../lib/store.js';
+import { dispatchTransfer, receiveTransfer } from '../../lib/queued.js';
+import { commit } from '../../lib/offline.js';
 import { planOf, PLANS } from '../../../shared/plans.js';
 import ExtraBranches from './ExtraBranches.jsx';
 import { Alert, btn, inputCls } from '../../components/ui.jsx';
@@ -33,8 +35,8 @@ export default function Branches({ biz }) {
   const run = async (work) => { setBusy(true); setError(''); try { await work(); } catch (e) { setError(e.message); } setBusy(false); };
   // Fixed ids (owner_1 to owner_3) are how the Firestore rules enforce the plan limit
   const slot = Array.from({ length: limit - 1 }, (_, i) => `${o}_${i + 1}`).find((id) => !biz.branches.some((x) => x.id === id));
-  const add = () => form.name.trim() && slot && run(async () => { await setDoc(doc(db, 'branches', slot), { uid: o, name: form.name.trim(), location: form.location.trim(), createdAt: Date.now() }); setForm({ name: '', location: '' }); });
-  const assign = (staffUid, branchId) => run(() => setDoc(doc(db, 'branchStaff', staffUid), { uid: o, branchId }));
+  const add = () => form.name.trim() && slot && run(async () => { await commit(setDoc(doc(db, 'branches', slot), { uid: o, name: form.name.trim(), location: form.location.trim(), createdAt: Date.now() }), 'The new location'); setForm({ name: '', location: '' }); });
+  const assign = (staffUid, branchId) => run(() => commit(setDoc(doc(db, 'branchStaff', staffUid), { uid: o, branchId }), 'The staff location'));
   const choose = (key, options, first) => <select aria-label={key} className={inputCls} value={t[key]} onChange={(e) => setT({ ...t, [key]: e.target.value })}>{first && <option value="">{first}</option>}{options.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select>;
 
   return (

@@ -2,7 +2,7 @@
 //   export { auth, db } from '../your/existing/firebase.js';
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
-import { getFirestore } from 'firebase/firestore';
+import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager } from 'firebase/firestore';
 
 const app = getApps().length ? getApp() : initializeApp({
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
@@ -13,4 +13,5 @@ const app = getApps().length ? getApp() : initializeApp({
   appId: import.meta.env.VITE_FIREBASE_APP_ID,
 });
 export const auth = getAuth(app);
-export const db = getFirestore(app);
+// Keeps a copy of the data on the device, so the app can read and save with a weak or no connection.
+export const db = initializeFirestore(app, { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) });

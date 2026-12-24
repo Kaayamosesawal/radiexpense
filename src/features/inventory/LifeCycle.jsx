@@ -2,7 +2,7 @@ import { collection, limit, orderBy, query, where } from 'firebase/firestore';
 import { useMemo, useState } from 'react';
 import { db } from '../../firebase/config.js';
 import { ugx, useLive } from '../../hooks/useLive.js';
-import { adjustStock } from '../../lib/store.js';
+import { adjustStock } from '../../lib/queued.js';
 import { DAY, EXPIRY_BANDS, MOVE_LABEL, expiryRows, fmtDate, isIncoming, isOutgoing, onHandMap, startOfToday, stockAlerts } from '../../lib/inventoryAnalytics.js';
 import { Alert, Chip, btn, inputCls } from '../../components/ui.jsx';
 import { printPdf } from '../../lib/pdf.js';

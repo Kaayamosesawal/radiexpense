@@ -1,7 +1,8 @@
 import { saleQueueKey } from '../lib/workspace.js';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { flushBookings } from '../lib/syncQueues.js';
 import { Link, useNavigate } from 'react-router-dom';
-import { collection, doc, onSnapshot, query, setDoc, where } from 'firebase/firestore';
+import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import { db } from '../firebase/config.js';
 import { useBusiness } from '../lib/business.js';
 import { Alert, Chip, Field, btn, inputCls } from '../components/ui.jsx';
@@ -62,7 +63,6 @@ function Board({ biz, cfg }) {
   const [charge, setCharge] = useState({});
   const [dep, setDep] = useState({});
   const [error, setError] = useState('');
-  const busy = useRef(false);
 
   const products = useLive(() => query(collection(db, 'products'), where('uid', '==', ownerUid)), [ownerUid]);
   const stock = useLive(() => query(collection(db, 'stock'), where('uid', '==', ownerUid)), [ownerUid]);
@@ -87,25 +87,8 @@ function Board({ biz, cfg }) {
     (e) => setError(`Could not load bookings: ${e.message}`)
   ), [ownerUid, branchId, CKEY]);
 
-  const flush = useCallback(async () => {
-    if (busy.current) return;
-    busy.current = true;
-    const tried = new Set();
-    let item;
-    while (navigator.onLine && (item = read(QKEY).find((x) => !tried.has(x.rev)))) {
-      tried.add(item.rev);
-      const { rev, ...record } = item;
-      try {
-        await setDoc(doc(db, 'bookings', record.id), record, { merge: true });
-        const rest = read(QKEY).filter((x) => x.rev !== rev);
-        localStorage.setItem(QKEY, JSON.stringify(rest));
-        setPending(rest);
-      } catch (e) {
-        setError(`Not synced yet: ${e.message}`);
-      }
-    }
-    busy.current = false;
-  }, [QKEY]);
+  const flush = useCallback(() => flushBookings(QKEY, setPending, setError), [QKEY]);
+  useEffect(() => { const seen = () => setPending(read(QKEY)); window.addEventListener('radi:queue', seen); return () => window.removeEventListener('radi:queue', seen); }, [QKEY]);
 
   useEffect(() => {
     flush();

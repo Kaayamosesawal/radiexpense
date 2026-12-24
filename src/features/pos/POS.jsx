@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, useCallback } from 'react';
 import { getFirestore, collection, query, where, onSnapshot } from 'firebase/firestore';
-import { recordSale, recordPayment } from '../../lib/store.js';
+import { flushSales } from '../../lib/syncQueues.js';
 import { saleQueueKey } from '../../lib/workspace.js';
 import QuantityInput from './QuantityInput.jsx';
 import DiscountInput from './DiscountInput.jsx';
@@ -16,7 +16,7 @@ import { guestTotals } from './guestSplit.js';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { boughtTogether, capacityOf, expiredQty, isPrescriptionOnly } from '../../lib/intelligence.js';
 import { billLines, depositsByMethod } from '../bookings/bookingLogic.js';
-import { doc, setDoc, limit, orderBy } from 'firebase/firestore';
+import { limit, orderBy } from 'firebase/firestore';
 import { toReceipt, printReceipt, printInvoice, whatsappLink, printQuote, METHODS } from './receipt.js';
 
 // ── Offline-first sync queue ────────────────────────────────────────────────
@@ -29,7 +29,6 @@ let QKEY = 'radi.saleQueue';   // set per business inside the component
 const loadQ = () => { try { return JSON.parse(localStorage.getItem(QKEY) || '[]'); } catch { return []; } };
 const saveQ = (q) => localStorage.setItem(QKEY, JSON.stringify(q));
 const dayPlus = (n) => new Date(Date.now() + n * 864e5).toLocaleDateString('en-CA'); // YYYY-MM-DD, local time
-let syncing = false;
 const OFFLINE_DAYS = 5;
 const load = (k) => { try { return JSON.parse(localStorage.getItem(k) || '[]'); } catch { return []; } };
 // every typed word must be found; failing that, the letters in order within the name ("sgr" finds "Sugar")
@@ -115,25 +114,10 @@ export default function POS({ biz, branchId = biz.branchId || 'main' }) {
   useEffect(() => { if (!cart.length) setRxSeen(false); }, [cart.length]);
 
   const flush = useCallback(async () => {
-    if (!biz.uid || biz.loading || syncing) return;
-    syncing = true;
-    let queue = loadQ();
-    while (queue.length && navigator.onLine) {
-      try { await (queue[0].type === 'payment' ? recordPayment(biz, queue[0]) : recordSale(biz, queue[0])); }
-      catch (e) {
-        // Only a sale or payment that can never succeed is dropped; anything else (offline, permissions) stays queued.
-        if (![400, 404, 409].includes(e.status)) { setFailed(`Sales not synced yet: ${e.message}`); break; }
-        setFailed(`A ${queue[0].type === 'payment' ? 'payment' : 'sale'} was rejected: ${e.message}`);
-        queue = loadQ().slice(1); saveQ(queue); setPending(queue.length); continue;
-      }
-      if (queue[0].bookingId) {   // only once the sale is really saved
-        setDoc(doc(getFirestore(), 'bookings', queue[0].bookingId), { uid: biz.ownerUid, branchId: queue[0].branchId, saleId: queue[0].saleId, status: 'done', checkedOut: true, billedAt: Date.now() }, { merge: true })
-          .catch((e) => setFailed(`Sale saved, but the booking could not be marked as billed: ${e.message}`));
-      }
-      queue = loadQ().slice(1); saveQ(queue); setPending(queue.length);
-    }
-    syncing = false;
+    await flushSales(biz, setFailed);
+    setPending(loadQ().length);
   }, [biz.uid, biz.loading, biz.ownerUid, biz.role, biz.isPro]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { const seen = () => setPending(loadQ().length); window.addEventListener('radi:queue', seen); return () => window.removeEventListener('radi:queue', seen); }, []);
   useEffect(() => { window.addEventListener('online', flush); flush(); return () => window.removeEventListener('online', flush); }, [flush]);
 
   const hits = useMemo(() => {
@@ -253,14 +237,14 @@ export default function POS({ biz, branchId = biz.branchId || 'main' }) {
   const onEnter = (e) => { if (e.key !== 'Enter' || !q.trim()) return; const exact = products.find((p) => p.barcode === q.trim() || p.sku === q.trim()); if (exact) add(exact); else if (hits[0]) add(hits[0]); };
 
   // A payment against an existing invoice (called from Sales history)
-  const queuePayment = (p) => { saveQ([...loadQ(), { type: 'payment', cashierName: biz.userName || '', ...p }]); setPending(loadQ().length); setFailed(''); flush(); };
+  const queuePayment = (p) => { saveQ([...loadQ(), { type: 'payment', cashierName: biz.userName || '', cashierUid: biz.uid, paidAt: Date.now(), ...p }]); setPending(loadQ().length); setFailed(''); flush(); };
 
   async function checkout() {
     if (!cart.length || !enough || blocked || stale || unsafe) return;
     const soldAt = Date.now();
     if (blocked) return;
     // qty is always in the item's base unit (that is what stock is kept in); unit/unitQty keep what was actually sold ("2 sack")
-    const sale = { saleId: crypto.randomUUID(), branchId, soldAt, total, cashierName: biz.userName || '', ...(booking && { bookingId: booking.id }),
+    const sale = { saleId: crypto.randomUUID(), branchId, cashierUid: biz.uid, soldAt, total, cashierName: biz.userName || '', ...(booking && { bookingId: booking.id }),
       subtotal: priced.subtotal, discount: discountTotal, ...(discountTotal > 0 && { discountReason: reason }),
       lines: priced.rows.map((r) => ({ productId: r.l.id, qty: r.pr.baseQty, unit: r.pr.unit, unitQty: r.l.qty, factor: r.pr.factor, unitPrice: r.pr.unitPrice, discount: r.discount, gross: r.gross, ...(r.l.serial?.trim() && { serial: r.l.serial.trim() }) })),
       // nothing paid today = no tender; a part payment is one tender for the amount paid

@@ -978,16 +978,15 @@ app.get('/health', (_req, res) => res.redirect(307, '/api/health'));
 
 // ─── 404 handler ─────────────────────────────────────────────────────────
 app.use((_req, res) => {
-  res.status(404).json({ success: false, message: 'Route not found.' });
+  res.status(404).json({ success: false, error: 'This server does not have that route yet. Redeploy the latest server code.', message: 'Route not found.' });
 });
 
 // ─── Global error handler ─────────────────────────────────────────────────
 app.use((err, _req, res, _next) => {
   console.error('[Server] Unhandled error:', err.message);
-  res.status(500).json({
-    success: false,
-    message: NODE_ENV === 'production' ? 'Internal server error.' : err.message,
-  });
+  const status = err.status || err.statusCode || 500;   // e.g. 413 when the upload is too large
+  const text = status === 413 ? 'That is too large to send. Use a smaller image.' : NODE_ENV === 'production' ? 'Internal server error.' : err.message;
+  res.status(status).json({ success: false, error: text, message: text });
 });
 
 // ─── Start server ──────────────────────────────────────────────────────────

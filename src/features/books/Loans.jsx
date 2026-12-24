@@ -2,7 +2,8 @@ import { collection, limit, orderBy, query, where } from 'firebase/firestore';
 import { useState } from 'react';
 import { db } from '../../firebase/config.js';
 import { useLive } from '../../hooks/useLive.js';
-import { createLoan, repayLoan } from '../../lib/booksStore.js';
+import { createLoan } from '../../lib/booksStore.js';
+import { repayLoan } from '../../lib/queued.js';
 import { TENDERS, accruedInterest } from '../../lib/booksLedger.js';
 import { FREQS, METHODS, RATE_PERIODS, buildTerms, chipText, interestLabel, interestOwing, payoff, schedule, suggestSplit } from '../../lib/loanTerms.js';
 import { Alert, Chip, Field, btn, inputCls } from '../../components/ui.jsx';
@@ -25,7 +26,7 @@ function Loan({ l, biz, onMsg }) {
   const freqLabel = (FREQS.find((x) => x[0] === l.frequency) || FREQS[0])[1].toLowerCase();
   const pay = async () => {
     setBusy(true);
-    try { const r = await repayLoan(biz, { loanId: l.id, amount: a, method: tender, principal, interest }); setAmt(''); setIntOv(''); onMsg({ kind: 'success', text: `Repayment recorded: ${f(r.principal)} principal + ${f(r.interest)} interest.` }); }
+    try { const r = await repayLoan(biz, { loanId: l.id, amount: a, method: tender, principal, interest }); setAmt(''); setIntOv(''); onMsg({ kind: 'success', text: r.queued ? 'Repayment saved on this device. The balance updates after it syncs.' : `Repayment recorded: ${f(r.principal)} principal + ${f(r.interest)} interest.` }); }
     catch (e) { onMsg({ kind: 'error', text: e.message }); }
     setBusy(false);
   };

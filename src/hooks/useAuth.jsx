@@ -52,7 +52,8 @@ export function AuthProvider({ children }) {
   // Auto sign-out after inactivity (shared counters/tills). Set VITE_IDLE_LOGOUT_MINUTES to change; 0 disables.
   useEffect(() => {
     if (!state.user || !IDLE_MS) return;
-    let t; const reset = () => { clearTimeout(t); t = setTimeout(() => signOut(auth), IDLE_MS); };
+    // Never offline: the person could not log back in until the internet returned.
+    let t; const reset = () => { clearTimeout(t); t = setTimeout(() => (navigator.onLine ? signOut(auth) : reset()), IDLE_MS); };
     const ev = ['pointerdown', 'keydown', 'touchstart'];
     ev.forEach((e) => window.addEventListener(e, reset, { passive: true })); reset();
     return () => { clearTimeout(t); ev.forEach((e) => window.removeEventListener(e, reset)); };

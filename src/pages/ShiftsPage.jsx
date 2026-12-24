@@ -1,6 +1,9 @@
 import { saleQueueKey } from '../lib/workspace.js';
 import { useEffect, useState } from 'react';
-import { addDoc, collection, getDocs, orderBy, query, where } from 'firebase/firestore';
+import { addDoc, collection, query, where } from 'firebase/firestore';
+import { commit, readQuery } from '../lib/offline.js';
+import { readList } from '../lib/syncQueues.js';
+import { overlay } from '../features/bookings/bookingLogic.js';
 import { db } from '../firebase/config.js';
 import { useBusiness } from '../lib/business.js';
 import { listTeam } from '../firebase/teamApi.js';
@@ -13,10 +16,10 @@ const toMs = (v) =>
   typeof v === 'number' ? v : v?.toMillis ? v.toMillis() : v?.toDate ? v.toDate().getTime() : Date.parse(v || 0) || 0;
 
 const since = async (name, uid, from) => {
-  const snap = await getDocs(query(collection(db, name), where('uid', '==', uid)));
+  const snap = await readQuery(query(collection(db, name), where('uid', '==', uid)));
   return snap.docs
     .map((d) => ({ id: d.id, ...d.data() }))
-    .filter((row) => toMs(row.createdAt) >= from)
+    .filter((row) => toMs(row.soldAt || row.paidAt || row.createdAt) >= from)   // when it happened, not when it synced
     .sort((a, b) => toMs(b.createdAt) - toMs(a.createdAt));
 };
 
@@ -67,17 +70,13 @@ function Handover({ biz }) {
 
   async function close() {
     if (form.counted === '') return setMsg('Count the drawer and enter the amount');
-    const saleQueue = JSON.parse(localStorage.getItem(saleQueueKey(biz.ownerUid)) || '[]');
-    if (!navigator.onLine || saleQueue.length) {
-      return setMsg('Connect to the internet and let all sales sync first (open POS), then close the shift.');
-    }
     setBusy(true);
     setMsg('');
     setClosed(null);
     try {
       const mine = (x) => (x.cashierUid || x.staffUid) === biz.uid && (x.branchId || 'main') === biz.branchId;
       const prev = (
-        await getDocs(
+        await readQuery(
           query(
             collection(db, 'shifts'),
             where('uid', '==', biz.ownerUid),
@@ -95,9 +94,14 @@ function Handover({ biz }) {
         since('bookings', biz.ownerUid, 0),   // deposits can arrive on older bookings
       ]);
 
-      const mySales = sales.filter(mine);
-      const myPayments = payments.filter(mine);
-      const myDeposits = depositsTaken(bookings.filter((b) => (b.branchId || 'main') === biz.branchId), biz.uid, from);
+      // Sales, payments and booking deposits still waiting on this device count too (each only once).
+      const waiting = readList(saleQueueKey(biz.ownerUid))
+        .filter((x) => (x.cashierUid || biz.uid) === biz.uid && (x.soldAt || x.paidAt || Date.now()) >= from);
+      const synced = new Set([...sales, ...payments].map((x) => x.id));
+      const mySales = [...sales.filter(mine), ...waiting.filter((x) => !x.type && x.branchId === biz.branchId && !synced.has(x.saleId))];
+      const myPayments = [...payments.filter(mine), ...waiting.filter((x) => x.type === 'payment' && !synced.has(x.paymentId))];
+      const allBookings = overlay(bookings, readList(`radi.bookingQueue.${biz.ownerUid}.${biz.branchId}`));
+      const myDeposits = depositsTaken(allBookings.filter((b) => (b.branchId || 'main') === biz.branchId), biz.uid, from);
 
       const expected = expectedCash({
         float: Number(form.float) || 0,
@@ -120,7 +124,7 @@ function Handover({ biz }) {
         note: form.note,
       });
 
-      await addDoc(collection(db, 'shifts'), record);
+      await commit(addDoc(collection(db, 'shifts'), record), 'A shift handover');
       setClosed(record);
       setForm({ float: '', counted: '', paidOut: '', tips: '', to: '', note: '' });
     } catch (e) {

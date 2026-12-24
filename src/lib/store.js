@@ -1,6 +1,7 @@
 // Inventory, POS and books: written straight to Firestore. firestore.rules decides who may write what.
-import { collection, doc, getCountFromServer, getDoc, getDocs, query, runTransaction, serverTimestamp, setDoc, updateDoc, where, writeBatch } from 'firebase/firestore';
+import { collection, doc, getCountFromServer, getDocs, query, runTransaction, serverTimestamp, setDoc, updateDoc, where, writeBatch } from 'firebase/firestore';
 import { db } from '../firebase/config.js';
+import { commit, isOffline, readDoc, readQuery } from './offline.js';
 import { can, mapHeaders, normaliseTax } from '../../shared/tiers.js';
 import { hasFeature } from '../../shared/plans.js';
 import * as L from '../../shared/ledger.js';
@@ -11,6 +12,7 @@ import { STAFF_DISCOUNT_LIMIT_PCT, cleanTiers, cleanUnits, parseTiersText, parse
 const err = (status, message) => Object.assign(new Error(message), { status });
 const need = (biz, perm) => { if (!can(biz.role, perm)) throw err(403, `Your role (${biz.role}) cannot ${perm}`); };
 const sid = (b, p) => `${b}_${p}`;
+const needNet = (what) => { if (isOffline()) throw err(503, `${what} needs an internet connection.`); };
 const ref = (name, id) => (id ? doc(db, name, id) : doc(collection(db, name)));
 const efrisOn = (biz) => hasFeature(biz, 'efris') && !!biz.owner?.efris?.enabled;
 
@@ -46,14 +48,15 @@ export async function saveProduct(biz, b) {
   if (b.components !== undefined) data.components = b.components.map((c) => ({ productId: String(c.productId), qty: Number(c.qty) })).filter((c) => c.productId && c.productId !== b.id && c.qty > 0).slice(0, 20);
   if (data.units?.some((u) => u.name.toLowerCase() === data.unit.toLowerCase())) throw err(400, `A selling unit can't be called "${data.unit}": that is already the unit stock is counted in`);
 
-  if (b.id) { await updateDoc(ref('products', b.id), data); return { id: b.id, created: false }; }
+  if (b.id) { await commit(updateDoc(ref('products', b.id), data), name); return { id: b.id, created: false }; }
 
   const product = ref('products'), branchId = b.branchId || biz.branchId || 'main';
   const batch = writeBatch(db);
   if (!biz.isPro) {
-    const counter = ref('counters', uid), snap = await getDoc(counter);
-    const n = snap.exists() ? snap.data().products
-      : (await getCountFromServer(query(collection(db, 'products'), where('uid', '==', uid)))).data().count;
+    const counter = ref('counters', uid), snap = await readDoc(counter).catch(() => null);
+    const items = query(collection(db, 'products'), where('uid', '==', uid));
+    const n = snap?.exists() ? snap.data().products
+      : isOffline() ? (await readQuery(items)).size : (await getCountFromServer(items)).data().count;
     if (n >= biz.limits.products) throw err(402, `Free plan is limited to ${biz.limits.products} items. Upgrade on your Profile page.`);
     batch.set(counter, { products: n + 1, lastProductId: product.id });
   }
@@ -67,7 +70,7 @@ export async function saveProduct(biz, b) {
       batch.set(ref('journalEntries', je.id), { ...je, createdAt: Date.now() });
     }
   }
-  await batch.commit();
+  await commit(batch.commit(), name);
   return { id: product.id, created: true };
 }
 
@@ -75,6 +78,7 @@ export async function saveProduct(biz, b) {
 export async function importProducts(biz, { rows, mapping, branchId = biz.branchId || 'main', defaultTax = 'standard' }) {
   need(biz, 'manage_inventory');
   if (!biz.isPro) throw err(402, 'Excel import is a Pro feature');
+  needNet('Excel import');   // it adds to current stock, which must be up to date
   if (!rows?.length) throw err(400, 'No rows to import');
   if (rows.length > 5000) throw err(400, 'Import at most 5,000 rows at a time');
   const uid = biz.ownerUid, map = mapping || mapHeaders(Object.keys(rows[0]));   // `mapping` = the user's own column choices
@@ -268,7 +272,7 @@ export async function recordPayment(biz, { paymentId, saleId, amount, method = '
 }
 
 export async function requeueEfris(jobId) {
-  await updateDoc(ref('efrisQueue', jobId), { status: 'PENDING', attempts: 0, nextAttemptAt: Date.now(), lastError: null, requeuedAt: serverTimestamp() });
+  await commit(updateDoc(ref('efrisQueue', jobId), { status: 'PENDING', attempts: 0, nextAttemptAt: Date.now(), lastError: null, requeuedAt: serverTimestamp() }), 'The EFRIS retry');
 }
 
 export async function saveEfrisSettings(biz, { tin, deviceNo, enabled }) {
@@ -276,7 +280,7 @@ export async function saveEfrisSettings(biz, { tin, deviceNo, enabled }) {
   if (!hasFeature(biz, 'efris')) throw err(402, 'EFRIS needs the Gold plan or higher. Upgrade on your Profile page.');   // firestore.rules only accepts efris changes on Pro
   if (!/^\d{10}$/.test(String(tin || ''))) throw err(400, 'TIN must be 10 digits');
   if (!deviceNo) throw err(400, 'Device number is required');
-  await updateDoc(ref('users', biz.ownerUid), { efris: { tin: String(tin), deviceNo: String(deviceNo), enabled: !!enabled } });
+  await commit(updateDoc(ref('users', biz.ownerUid), { efris: { tin: String(tin), deviceNo: String(deviceNo), enabled: !!enabled } }), 'The EFRIS settings');
 }
 
 // ── EFRIS actions from the Books page ──
@@ -292,7 +296,7 @@ export async function registerGoods(biz, product, code) {
   const batch = writeBatch(db);
   batch.update(ref('products', product.id), { efrisCode, updatedAt: Date.now() });
   batch.set(ref('efrisQueue', j.id), j);
-  await batch.commit();
+  await commit(batch.commit(), 'The goods registration');
 }
 
 /** Seller's debit note: an extra charge on one line of an earlier invoice, paid now. `noteId` is the idempotency key. */
@@ -302,6 +306,7 @@ export async function issueDebitNote(biz, { noteId, saleId, productId, amount, m
   if (!(amount > 0)) throw err(400, 'Enter an amount greater than zero');
   if (!String(reason || '').trim()) throw err(400, 'Give a reason for the extra charge');
   if (method === 'credit' || !L.TENDER_ACCOUNT[method]) throw err(400, 'Choose how the customer paid');
+  needNet('A debit note');
   const uid = biz.ownerUid;
   await runTransaction(db, async (tx) => {
     const snap = await tx.get(ref('sales', saleId));
@@ -324,7 +329,7 @@ export async function requestFdnCheck(biz, fdn) {
   const clean = String(fdn || '').trim();
   if (!/^\d{12,20}$/.test(clean)) throw err(400, 'An FDN is 12 to 20 digits');
   const j = efrisJob({ uid: biz.ownerUid, type: 'FDN_CHECK', refId: `${clean}_${Date.now()}`, payload: { fdn: clean } });
-  await setDoc(ref('efrisQueue', j.id), j);
+  await commit(setDoc(ref('efrisQueue', j.id), j), 'The FDN check');
 }
 
 // ── Goods received (used by the Restock button), stock adjustments and returns ──
@@ -474,12 +479,13 @@ export async function returnSale(biz, { returnId, saleId, lines, restock = true,
 const own = (biz, id) => { if (biz.role !== 'owner' && biz.branchId !== id) throw err(403, 'Only staff at that location can do this'); };
 export async function requestTransfer(biz, { from, to, productId, name, qty }) {
   if (from === to || !productId || !(qty > 0)) throw err(400, 'Choose two locations, an item and a quantity');
-  await runTransaction(db, async (tx) => tx.set(ref('stockTransfers'), { uid: biz.ownerUid, from, to, productId, name, qty, receivedQty: 0, status: 'requested', requestedBy: biz.uid, createdAt: Date.now() }));
+  await commit(setDoc(ref('stockTransfers'), { uid: biz.ownerUid, from, to, productId, name, qty, receivedQty: 0, status: 'requested', requestedBy: biz.uid, createdAt: Date.now() }), 'The transfer request');
 }
-export async function dispatchTransfer(biz, id) {
+export async function dispatchTransfer(biz, id, opId = '') {
   need(biz, 'adjust');
   await runTransaction(db, async (tx) => {
     const tRef = ref('stockTransfers', id), t = (await tx.get(tRef)).data();
+    if (opId && t?.dispatchOp === opId) return;   // this same tap already went through
     if (t?.status !== 'requested') throw err(409, 'Already dispatched');
     own(biz, t.from);
     const sRef = ref('stock', sid(t.from, t.productId)), st = (await tx.get(sRef)).data();
@@ -489,13 +495,14 @@ export async function dispatchTransfer(biz, id) {
     [...(st.batches || [])].sort((a, b) => (a.expiry || '9999').localeCompare(b.expiry || '9999')).forEach((b) => { const q = Math.min(b.qty, left); if (q > 0) { batches.push({ ...b, qty: q }); left = r3(left - q); } });
     tx.set(sRef, { ...next, updatedAt: Date.now() });
     tx.set(ref('stockMovements', `${id}_out`), { uid: t.uid, branchId: t.from, productId: t.productId, type: 'TRANSFER_OUT', qty: -t.qty, value: L.r0(t.qty * (st.avgCost || 0)), refId: id, createdAt: Date.now() });
-    tx.update(tRef, { status: 'in_transit', unitCost: st.avgCost || 0, batches, dispatchedBy: biz.uid, dispatchedAt: Date.now() });
+    tx.update(tRef, { status: 'in_transit', ...(opId && { dispatchOp: opId }), unitCost: st.avgCost || 0, batches, dispatchedBy: biz.uid, dispatchedAt: Date.now() });
   });
 }
-export async function receiveTransfer(biz, id, qty) {
+export async function receiveTransfer(biz, id, qty, opId = '') {
   need(biz, 'receive');
   await runTransaction(db, async (tx) => {
     const tRef = ref('stockTransfers', id), t = (await tx.get(tRef)).data();
+    if (opId && t?.receiveOps?.includes(opId)) return;   // this same tap already went through
     if (t?.status !== 'in_transit') throw err(409, 'Nothing in transit');
     own(biz, t.to);
     const open = r3(t.qty - t.receivedQty);
@@ -508,6 +515,6 @@ export async function receiveTransfer(biz, id, qty) {
     const got = r3(t.receivedQty + qty);
     if (efrisOn(biz)) { const j = efrisJob({ uid: t.uid, type: 'STOCK_TRANSFER', refId: `${id}_${got}`, payload: { productId: t.productId, qty, from: t.from, to: t.to } }); tx.set(ref('efrisQueue', j.id), j); }
     tx.set(ref('stockMovements', `${id}_in_${got}`), { uid: t.uid, branchId: t.to, productId: t.productId, type: 'TRANSFER_IN', qty, value: L.r0(qty * t.unitCost), refId: id, createdAt: Date.now() });
-    tx.update(tRef, { receivedQty: got, batches: rest, status: got >= t.qty ? 'received' : 'in_transit', receivedBy: biz.uid, receivedAt: Date.now() });
+    tx.update(tRef, { receivedQty: got, ...(opId && { receiveOps: [...(t.receiveOps || []), opId] }), batches: rest, status: got >= t.qty ? 'received' : 'in_transit', receivedBy: biz.uid, receivedAt: Date.now() });
   });
 }
